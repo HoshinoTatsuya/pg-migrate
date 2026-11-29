@@ -14,4 +14,10 @@ export interface MigrationPlan {
     }>;
   }>;
   readonly deferred: readonly string[];
+  /**
+   * drizzle-orm 1.x: pending migrations older than the last applied one (applied out of order;
+   * `runMigrations` refuses them without `allowOutOfOrder`). Always empty on 0.45, where such a migration
+   * is not pending at all (drizzle skips it, `runMigrations` refuses).
+   */
+  readonly outOfOrder: readonly string[];
 }

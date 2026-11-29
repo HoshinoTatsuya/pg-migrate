@@ -7,11 +7,47 @@ a **patch** bump never does. Every breaking release has a "Migration" subsection
 
 ## [0.8.0] - 2026-11-29
 
+### Added
+
+- **drizzle-orm 1.x support** (tested against 1.0.0-rc.6) next to 0.45: the peer range is
+  `drizzle-orm >=0.45.2 <0.46 || >=1.0.0-rc.6 <2`. The folder layout is detected (drizzle-kit 0.x
+  `meta/_journal.json` + `NNNN_name.sql`, or drizzle-kit 1.x `<timestamp>_<name>/migration.sql`) and must match the
+  installed drizzle-orm; a folder of the other line, a folder with both layouts or with neither, and a 1.x folder
+  name without the 14-digit timestamp are refusals before any query. Hashes, timestamps and the transactional steps
+  are drizzle's own on both lines; on 1.x the database object is built with `drizzle({ client })`, because 1.x
+  reads a positional client as a config and creates a pool of its own.
+- drizzle-orm 1.x migrations table (`id, hash, created_at, name, applied_at`): steps outside a transaction record
+  `name` like drizzle; a 0.45 table is upgraded in place under the advisory lock, with drizzle's own matching
+  rules, before `beforeMigrate`. A row no folder migration explains, and a row without a name whose hash is a
+  migration not applied by name, are refusals with nothing changed.
+- `allowOutOfOrder` (drizzle-orm 1.x): drizzle 1.x applies a migration merged after a newer one out of order,
+  silently; pg-migrate refuses it by default, naming it, and applies it with a log line when allowed.
+  `refuseSkippedMigrations` takes `{ allowOutOfOrder }` and checks the line of the folder.
+- `MigrationPlan.outOfOrder`: the pending migrations a 1.x run would refuse as out of order (empty on 0.45);
+  `formatMigrationPlan` prints them.
+- Tests and type checks against both lines: `pnpm test` runs the whole suite twice (`test:drizzle-0.45`,
+  `test:drizzle-1` with drizzle-orm 1.x from the `test-deps/drizzle-1` workspace package), and `pnpm typecheck`
+  compiles the sources against both (`tsconfig.drizzle-1.json`). The 1.x run also applies a real drizzle-kit
+  1.0.0-rc.6 folder and checks it against drizzle's own `migrate()` in both directions and against drizzle's own
+  table upgrade.
+
 ### Changed
 
+- README: a first screen (the problem, install, a short example, "Why not X?" against drizzle `migrate()` 0.45 and
+  1.0, squawk, pgroll and graphile-migrate, what the package does), then the reference, which is kept; a
+  requirements table for both drizzle lines.
+- On drizzle-orm 1.x the step split no longer refuses timestamps that do not increase in folder order: 1.x applies
+  a step by name. On 0.45 it is still a refusal.
+- The lines of the order check (edited migrations, out-of-order ones) are printed once per run, not again by the
+  check after `beforeMigrate`.
 - **Breaking for anyone matching message text:** all messages, log lines, error texts, comments and test names
   are now English (previously Russian). Error classes, codes and fields are unchanged; match on them, not on the
   text. Migration directives (`-- pg-migrate:...`) were already English and are unchanged.
+
+### Not supported yet
+
+- `detectSchemaDrift` on a drizzle-kit 1.x folder is a refusal: after the first migration, a 1.x `snapshot.json`
+  holds only the changes against its parent, not the schema.
 
 ### Migration
 

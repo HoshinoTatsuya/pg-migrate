@@ -2,11 +2,18 @@ import type { MigrationPlan } from './types/migration-plan.type';
 
 /** The plan as lines for the deploy log: step, migration, statement (up to 120 characters) and its lock. */
 export function formatMigrationPlan(plan: MigrationPlan): string[] {
+  const outOfOrder =
+    plan.outOfOrder.length > 0
+      ? [
+          `out of order (older than the last applied one; runMigrations refuses them without allowOutOfOrder): ${plan.outOfOrder.join(', ')}`,
+        ]
+      : [];
   if (plan.steps.length === 0) {
     return [
       plan.deferred.length > 0
         ? `nothing to apply; deferred until phase contract: ${plan.deferred.join(', ')}`
         : 'nothing to apply',
+      ...outOfOrder,
     ];
   }
   const lines: string[] = [];
@@ -32,5 +39,5 @@ export function formatMigrationPlan(plan: MigrationPlan): string[] {
   if (plan.deferred.length > 0) {
     lines.push(`deferred until phase contract: ${plan.deferred.join(', ')}`);
   }
-  return lines;
+  return [...lines, ...outOfOrder];
 }

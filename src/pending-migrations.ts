@@ -1,33 +1,35 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { Client } from 'pg';
 
+import { appliedByName } from './applied-by-name';
+import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { lastApplied } from './last-applied';
 import { readDirectives } from './read-directives';
-import { readJournalFile } from './read-journal-file';
 import type { JournalLocation } from './types/journal-location.type';
+import type { LocalMigration } from './types/local-migration.type';
+import type { MigrationsFolder } from './types/migrations-folder.type';
 import type { PendingMigration } from './types/pending-migration.type';
 
 /**
- * Migrations drizzle would apply now: the timestamp is newer than the last
- * applied one. Each comes with its header, which says how to apply it.
+ * Migrations drizzle would apply now, by the rule of the folder's line: on 0.45 the timestamp is newer
+ * than the last applied one, on 1.x the name is not in the table. Each comes with its header, which says
+ * how to apply it (the text is drizzle's statements joined back with the breakpoint it split them on,
+ * that is, the file as it is).
  */
 export async function pendingMigrations(
   client: Client,
-  migrationsFolder: string,
+  folder: MigrationsFolder,
   journal: JournalLocation,
 ): Promise<PendingMigration[]> {
-  const journalFile = readJournalFile(migrationsFolder);
-  const files = readMigrationFiles({ migrationsFolder });
-  const last = await lastApplied(client, journal);
-  return files.flatMap((file, index) => {
-    if (file.folderMillis <= last) {
-      return [];
-    }
-    const tag = journalFile.entries[index]?.tag ?? `#${index}`;
-    const text = readFileSync(join(migrationsFolder, `${tag}.sql`), 'utf8');
-    return [{ index, tag, file, directives: readDirectives(tag, text) }];
-  });
+  let isPending: (migration: LocalMigration) => boolean;
+  if (folder.line === DRIZZLE_LINE.v045) {
+    const last = await lastApplied(client, journal);
+    isPending = (migration) => migration.file.folderMillis > last;
+  } else {
+    const { applied } = await appliedByName(client, folder, journal);
+    isPending = (migration) => !applied.has(migration.tag);
+  }
+  return folder.migrations.filter(isPending).map((migration) => ({
+    ...migration,
+    directives: readDirectives(migration.tag, migration.file.sql.join('--> statement-breakpoint')),
+  }));
 }

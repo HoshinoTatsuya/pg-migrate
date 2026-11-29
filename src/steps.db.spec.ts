@@ -1,8 +1,8 @@
-import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { Client } from 'pg';
 
 import { NO_TRANSACTION_MARKER } from './constants/no-transaction-marker.constant';
 import { runMigrations } from './run-migrations';
+import { migrationNames } from './testing/migration-names';
 import { migratorDatabase } from './testing/migrator-database';
 import { writeMigrations } from './testing/test-database';
 import { waitUntil } from './testing/wait-until';
@@ -177,46 +177,6 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
   });
 
-  it('timestamps out of order when splitting into steps: a refusal before any changes', async () => {
-    state.folder = writeMigrations([
-      TABLE,
-      CIC,
-      // Newer than the marked one in journal order, but with an older timestamp: the drizzle step would skip it.
-      { tag: '0002_col', when: BASE + 500, statements: ['ALTER TABLE big ADD COLUMN note text'] },
-    ]);
-    const client = await connect();
-    await expect(
-      runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }),
-    ).rejects.toThrow('migration timestamps out of order: 0002_col');
-    expect(await exists(client, 'big')).toBe(false);
-  });
-
-  it('beforeMigrate wrote the journal so that a migration became skipped: refused by the check AFTER the hook', async () => {
-    const first = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
-    const second = { tag: '0001_b', when: BASE + 1000, statements: ['CREATE TABLE b (x integer)'] };
-    state.folder = writeMigrations([first, second]);
-    const files = readMigrationFiles({ migrationsFolder: state.folder });
-    const client = await connect();
-    const failure = await runMigrations(client, {
-      lockKey: 'k',
-      migrationsFolder: state.folder,
-      log,
-      // A baseline adoption that wrongly marked the second one as applied and not the first.
-      beforeMigrate: async (session) => {
-        await session.query('CREATE SCHEMA IF NOT EXISTS drizzle');
-        await session.query(
-          'CREATE TABLE IF NOT EXISTS drizzle.__drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at bigint)',
-        );
-        await session.query('INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, $2)', [
-          files[1]?.hash,
-          BASE + 1000,
-        ]);
-      },
-    }).catch((error: unknown) => error as Error);
-    expect((failure as Error).message).toContain('migrations 0000_a');
-    expect(await exists(client, 'a')).toBe(false);
-  });
-
   it('batched migration: backfill in batches down to zero rows, a report with rows and batches; an interrupted one continues where it stopped', async () => {
     state.folder = writeMigrations([
       {
@@ -270,7 +230,11 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
     const report = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     expect(await filled()).toBe(2500);
     expect(report.steps).toHaveLength(1);
-    expect(report.steps[0]).toMatchObject({ tags: ['0001_backfill'], kind: 'batched', rows: 2500 - partial });
+    expect(report.steps[0]).toMatchObject({
+      tags: [migrationNames.of('0001_backfill')],
+      kind: 'batched',
+      rows: 2500 - partial,
+    });
     // Batches of a thousand plus one empty one, which shows that no rows are left.
     expect(report.steps[0]?.batches).toBe(Math.ceil((2500 - partial) / 1000) + 1);
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
@@ -288,7 +252,9 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
     const client = await connect();
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }),
-    ).rejects.toThrow('migration 0001_typo: "-- pg-migrate:bached" — unknown directive');
+    ).rejects.toThrow(
+      `migration ${migrationNames.of('0001_typo')}: "-- pg-migrate:bached" — unknown directive`,
+    );
     expect(await exists(client, 'big')).toBe(false);
   });
 
@@ -305,7 +271,7 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, phase: 'contract' }),
     ).rejects.toThrow(
-      'phase contract: before contract migration 0002_drop, 0000_t, 0001_add are not applied',
+      `phase contract: before contract migration ${migrationNames.of('0002_drop')}, ${migrationNames.of('0000_t')}, ${migrationNames.of('0001_add')} are not applied`,
     );
     expect(await exists(client, 'big')).toBe(false);
     const expand = await runMigrations(client, {
@@ -314,7 +280,7 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
       log,
       phase: 'expand',
     });
-    expect(expand.deferred).toEqual(['0002_drop', '0003_more']);
+    expect(expand.deferred).toEqual([migrationNames.of('0002_drop'), migrationNames.of('0003_more')]);
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
     const contract = await runMigrations(client, {
       lockKey: 'k',
@@ -322,7 +288,10 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
       log,
       phase: 'contract',
     });
-    expect(contract.steps.flatMap((step) => step.tags)).toEqual(['0002_drop', '0003_more']);
+    expect(contract.steps.flatMap((step) => step.tags)).toEqual([
+      migrationNames.of('0002_drop'),
+      migrationNames.of('0003_more'),
+    ]);
     expect(contract.deferred).toEqual([]);
   });
 
@@ -340,40 +309,21 @@ describeDb('apply steps [needs PG_TEST_URL]', () => {
       slowMigrationMs: 40,
     });
     expect(report.steps.map((step) => [step.tags, step.kind])).toEqual([
-      [['0000_t'], 'transaction'],
-      [['0001_idx'], 'no-transaction'],
-      [['0002_slow'], 'transaction'],
+      [[migrationNames.of('0000_t')], 'transaction'],
+      [[migrationNames.of('0001_idx')], 'no-transaction'],
+      [[migrationNames.of('0002_slow')], 'transaction'],
     ]);
     expect(report.steps.every((step) => step.durationMs >= 0)).toBe(true);
     expect(report.durationMs).toBeGreaterThanOrEqual(
       report.steps.reduce((sum, step) => sum + step.durationMs, 0),
     );
-    expect(state.lines.filter((line) => line.startsWith('slow migration: 0002_slow'))).toHaveLength(1);
-    expect(state.lines.some((line) => line.startsWith('applied: 0001_idx (no-transaction) in'))).toBe(true);
-  });
-
-  it('an edited applied one and a skipped one together: the refusal names only the skipped one, the line only the edited one', async () => {
-    const first = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
-    const third = { tag: '0002_c', when: BASE + 2000, statements: ['CREATE TABLE c (x integer)'] };
-    state.folder = writeMigrations([first, third]);
-    const client = await connect();
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    // Nothing was edited: not a single line about edited ones.
-    expect(state.lines.some((line) => line.includes('were edited'))).toBe(false);
-    state.folder = writeMigrations([
-      { ...first, statements: ['CREATE TABLE a (x integer, y integer)'] },
-      { tag: '0001_b', when: BASE + 1000, statements: ['CREATE TABLE b (x integer)'] },
-      third,
-    ]);
-    const failure = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }).catch(
-      (error: unknown) => error as Error,
-    );
-    expect((failure as Error).message).toMatch(/^migrations 0001_b \(when \d+\) are older than the last/);
-    expect((failure as Error).message).not.toContain('0000_a');
-    const edited = state.lines.filter((line) => line.includes('were edited'));
-    expect(edited).toHaveLength(1);
-    expect(edited[0]).toContain('0000_a');
-    expect(edited[0]).not.toContain('0001_b');
+    expect(
+      state.lines.filter((line) => line.startsWith(`slow migration: ${migrationNames.of('0002_slow')}`)),
+    ).toHaveLength(1);
+    expect(
+      state.lines.some((line) =>
+        line.startsWith(`applied: ${migrationNames.of('0001_idx')} (no-transaction) in`),
+      ),
+    ).toBe(true);
   });
 });

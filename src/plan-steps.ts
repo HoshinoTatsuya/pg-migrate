@@ -1,5 +1,7 @@
+import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { MIGRATION_PHASE } from './constants/migration-phase.constant';
 import { STEP_KIND } from './constants/step-kind.constant';
+import type { DrizzleLine } from './types/drizzle-line.type';
 import type { MigrationPhase } from './types/migration-phase.type';
 import type { MigrationStep } from './types/migration-step.type';
 import type { PendingMigration } from './types/pending-migration.type';
@@ -12,9 +14,10 @@ import type { PendingMigration } from './types/pending-migration.type';
  *  - Otherwise consecutive transactional ones are one step (or one step per migration with
  *    `transactionPerMigration`), a marked one is its own step.
  *
- * Steps slice the journal, and drizzle inside a step applies only migrations newer than
+ * Steps slice the journal, and drizzle 0.45 inside a step applies only migrations newer than
  * the last journal entry: a migration whose `when` timestamp is not newer than the previous one would be
- * skipped silently. So unordered timestamps are a refusal when slicing.
+ * skipped silently. So on 0.45 unordered timestamps are a refusal when slicing. drizzle 1.x applies a
+ * step's migrations by name, whatever their timestamps: nothing to refuse there.
  *
  * Phase `expand` stops before the first pending contract migration
  * (it and everything after it are `deferred`). Phase `contract` refuses if
@@ -22,7 +25,11 @@ import type { PendingMigration } from './types/pending-migration.type';
  */
 export function planSteps(
   pending: readonly PendingMigration[],
-  options: { readonly transactionPerMigration: boolean; readonly phase: MigrationPhase | undefined },
+  options: {
+    readonly transactionPerMigration: boolean;
+    readonly phase: MigrationPhase | undefined;
+    readonly line: DrizzleLine;
+  },
 ): { steps: MigrationStep[]; deferred: PendingMigration[] } {
   let applied = [...pending];
   let deferred: PendingMigration[] = [];
@@ -49,7 +56,7 @@ export function planSteps(
       deferred,
     };
   }
-  for (let index = 1; index < applied.length; index += 1) {
+  for (let index = 1; options.line === DRIZZLE_LINE.v045 && index < applied.length; index += 1) {
     const previous = applied[index - 1];
     const current = applied[index];
     if (

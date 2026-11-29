@@ -2,6 +2,7 @@ import type { Client } from 'pg';
 
 import { NO_TRANSACTION_MARKER } from './constants/no-transaction-marker.constant';
 import { runMigrations } from './run-migrations';
+import { migrationNames } from './testing/migration-names';
 import { migratorDatabase } from './testing/migrator-database';
 import { writeMigrations } from './testing/test-database';
 import { waitUntil } from './testing/wait-until';
@@ -130,7 +131,7 @@ describeDb(
       });
       await release();
       await watching;
-      expect(report.steps.map((step) => step.tags)).toEqual([['0001_idx']]);
+      expect(report.steps.map((step) => step.tags)).toEqual([[migrationNames.of('0001_idx')]]);
       expect(await indexValidity(client, 'big_name_idx')).toBe(true);
       expect(await journalTags(client)).toEqual([String(BASE), String(BASE + 1000)]);
       expect(

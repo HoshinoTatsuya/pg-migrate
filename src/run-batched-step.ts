@@ -52,6 +52,6 @@ export async function runBatchedStep(
   } catch (error) {
     throw new MigrationStepError([migration.tag], migration.directives.kind, error);
   }
-  await recordInJournal(client, context.journal, migration.file);
+  await recordInJournal(client, context.journal, migration.file, context.line);
   return { rows, batches };
 }

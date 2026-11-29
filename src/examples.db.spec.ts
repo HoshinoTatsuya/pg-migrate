@@ -2,6 +2,7 @@ import { Client } from 'pg';
 
 import { migrate } from '../examples/quick-start';
 import { migrateTenants } from '../examples/schema-per-tenant';
+import { migrationNames } from './testing/migration-names';
 import { createTestDatabase, removeFolder, writeMigrations } from './testing/test-database';
 
 const adminUrl = process.env.PG_TEST_URL;
@@ -55,8 +56,8 @@ describeDb('README examples on a real database [needs PG_TEST_URL]', () => {
     const lines: string[] = [];
     const first = await migrate(database.url, folder, (line) => lines.push(line));
     expect(first.steps.map((step) => ({ tags: step.tags, kind: step.kind }))).toEqual([
-      { tags: ['0000_items'], kind: 'transaction' },
-      { tags: ['0001_items_status_idx'], kind: 'no-transaction' },
+      { tags: [migrationNames.of('0000_items')], kind: 'transaction' },
+      { tags: [migrationNames.of('0001_items_status_idx')], kind: 'no-transaction' },
     ]);
     await expect(catalog()).resolves.toEqual({ table: 'items', index: 'items_status_idx', valid: true });
     const again = await migrate(database.url, folder, (line) => lines.push(line));

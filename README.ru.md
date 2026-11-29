@@ -5,20 +5,96 @@
 
 [English version](README.md) · [Changelog](CHANGELOG.md)
 
-Запуск миграций [drizzle-kit](https://orm.drizzle.team/kit-docs/overview) на Postgres во время деплоя, который не
-делает опасное молча.
+Когда миграции drizzle-kit применяются на деплое, две реплики могут мигрировать одновременно, миграция может без
+предела ждать за чужой открытой транзакцией, а деплой рапортует об успехе поверх INVALID-индекса, который оставил
+упавший `CREATE INDEX CONCURRENTLY`; pg-migrate выполняет тот же каталог drizzle-kit под advisory-локом и
+`lock_timeout` и отказывает на INVALID-индексе до любых изменений.
+
+```sh
+pnpm add @hoshinotatsuya/pg-migrate drizzle-orm pg
+```
+
+<!-- example: examples/deploy-step.ts -->
+```ts
+import { connectWithRetry, runMigrations } from '@hoshinotatsuya/pg-migrate';
+
+/** The deploy step that runs before the new version starts (Kubernetes job, init container, release phase). */
+export async function deploy(databaseUrl: string): Promise<void> {
+  const client = await connectWithRetry({ connectionString: databaseUrl }, 60_000, 2_000, console.log);
+  try {
+    await runMigrations(client, {
+      lockKey: 'billing:schema-migrations', // a second replica waits here instead of migrating in parallel
+      migrationsFolder: './drizzle', // the drizzle-kit output folder, 0.x or 1.x layout
+      log: console.log,
+    });
+  } finally {
+    await client.end();
+  }
+}
+```
+
+## Почему не X?
+
+pg-migrate — исполнитель для готового каталога drizzle-kit. Он не генерирует миграции и не имеет своего формата
+миграций: их по-прежнему пишет drizzle-kit, а шаги в транзакции применяет собственный мигратор drizzle-orm.
+
+| | `migrate()` drizzle, drizzle-orm 0.45 | `migrate()` drizzle, drizzle-orm 1.0 (rc) | pg-migrate |
+|---|---|---|---|
+| два мигратора разом | лока нет ([#874](https://github.com/drizzle-team/drizzle-orm/issues/874), открыт) | лока нет ([PR #6451](https://github.com/drizzle-team/drizzle-orm/pull/6451) закрыт без слияния) | сессионный advisory-лок, потолок ожидания, держатель в логе |
+| таблицу держит длинная транзакция | `lock_timeout` не задаётся: ожидание длится столько, сколько позволяет настройка сервера | так же | `lock_timeout` задаётся после взятия advisory-лока |
+| миграция влита после более новой | пропускается молча и навсегда | применяется не по порядку, молча | отказ с именами; на 1.x `allowOutOfOrder` применяет её |
+| INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | не проверяется | не проверяется | отказ до любых изменений с командой исправления |
+| `CREATE INDEX CONCURRENTLY` в миграции | падает: все ожидающие миграции идут одной транзакцией ([#860](https://github.com/drizzle-team/drizzle-orm/issues/860), открыт) | так же | заголовок `-- pg-migrate:no-transaction` |
+| что нужно | ничего, кроме drizzle-orm | ничего, кроме drizzle-orm | drizzle-orm и `pg` (только node-postgres), одна сессия, не пулер в transaction mode |
+
+| Инструмент | Что это | Что он делает, а pg-migrate нет | Вместе с pg-migrate |
+|---|---|---|---|
+| [squawk](https://squawkhq.com/docs/) | линтер: читает SQL миграций, не выполняет его | много правил на опасные операторы (например `require-concurrent-index-creation`, `adding-not-nullable-field`), проверка в pull request до любого запуска | дополняет: squawk проверяет файлы `.sql` drizzle-kit в CI, pg-migrate выполняет их на деплое |
+| [pgroll](https://github.com/xataio/pgroll) | бинарник на Go со своими JSON-операциями миграций | отдаёт старую и новую версию схемы одновременно (представления поверх таблиц, `start` / `complete` / `rollback`), так что смена колонки не требует ручного expand/contract | другая модель миграций: заменяет каталог drizzle-kit, а не выполняет его |
+| [graphile-migrate](https://github.com/graphile/migrate) | инструмент миграций на чистом SQL со своим каталогом (`current.sql`, `commit`) | быстрая локальная итерация (`watch` перезапускает текущую миграцию), закоммиченные миграции сверяются по хэшу | другой процесс: заменяет миграции drizzle-kit, а не выполняет их |
+| несколько строк вокруг `migrate()` (`pg_advisory_lock`, `SET lock_timeout`) | свой скрипт деплоя | без зависимости; достаточно, пока ни одной миграции не нужен `CONCURRENTLY` и ветки вливаются по порядку | drizzle всё равно гонит все ожидающие миграции одной транзакцией, и ничто в этих строках не проверяет INVALID-индексы и порядок влитых миграций |
+
+## Что делает
+
+- Применяет каталог drizzle-kit 0.x или 1.x собственным мигратором drizzle, с его хэшами и таблицей миграций, так
+  что база после drizzle и база после pg-migrate совпадают ([Требования](#требования)).
+- Берёт сессионный advisory-лок с потолком ожидания, затем задаёт `lock_timeout`; по выбору — повторы на 55P03
+  ([`runMigrations`](#runmigrationsclient-options--promisemigrationreport)).
+- Отказывает до любых изменений на INVALID-индексах и на миграциях, которые drizzle пропустил бы (0.45) или применил
+  не по порядку (1.x) ([Поведение при отказе](#поведение-при-отказе)).
+- Выполняет миграцию вне транзакции (`CREATE INDEX CONCURRENTLY`) или порциями (бэкфиллы) по строке заголовка в
+  файле миграции ([Заголовки файлов миграций](#заголовки-файлов-миграций)).
+- Фазы expand/contract для выкатки, когда старый и новый код работают рядом
+  ([Заголовки файлов миграций](#заголовки-файлов-миграций)).
+- План без применения с блокировкой каждого оператора и сверка схемы со снимками drizzle-kit 0.x
+  ([`planMigrations`](#planmigrationsclient-options-и-formatmigrationplanplan),
+  [`detectSchemaDrift`](#detectschemadriftclient--migrationsfolder-schema-ignoretables-migrationsschema-migrationstable-)).
+- Те же миграции по схеме на арендатора
+  ([`runMigrationsForSchemas`](#runmigrationsforschemasclient--schemas-continueonerror-migrateoptions-)).
+
+## Содержание
+
+- [Отказы деплоя по одному](#отказы-деплоя-по-одному)
+- [Требования](#требования)
+- [Быстрый старт](#быстрый-старт)
+- [API](#api)
+- [Гарантии и пределы](#гарантии-и-пределы)
+- [Поведение при отказе](#поведение-при-отказе)
+- [Тесты и разработка](#тесты-и-разработка)
+
+## Отказы деплоя по одному
 
 `migrate()` drizzle-orm хорош на ноутбуке. На деплое он встречает две реплики, стартующие разом, длинную транзакцию
 на таблице, упавший `CREATE INDEX CONCURRENTLY`, ветку миграций, влитую после более новой, и под, убитый посреди
-прогона. Пакет выполняет те же миграции (тот же каталог, тот же журнал, те же хэши) и:
+прогона. Пакет выполняет те же миграции (тот же каталог, та же таблица миграций, те же хэши) и:
 
 | Проблема | Что делает пакет |
 |---|---|
 | два мигратора разом | сессионный advisory-лок; второй ждёт с потолком (`lockWaitMs`) и раз в 30 с пишет, кто держит лок |
 | миграция бесконечно ждёт за длинной транзакцией и блокирует все запросы в очереди за ней | `lock_timeout` (5 с) ПОСЛЕ взятия лока; по выбору — повтор на 55P03 |
 | INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | отказ до любых изменений с точной командой `REINDEX`/`DROP` |
-| drizzle молча пропускает миграцию с меткой старше последней применённой | отказ с именами таких миграций |
-| `CREATE INDEX CONCURRENTLY` нельзя в транзакции (drizzle гонит всё одной) | заголовок `-- pg-migrate:no-transaction`: оператор за оператором в автокоммите, запись в журнал как у drizzle |
+| drizzle 0.45 молча пропускает миграцию с меткой старше последней применённой; drizzle 1.x молча применяет её не по порядку | отказ с именами таких миграций (на 1.x `allowOutOfOrder` применяет их со строкой в логе) |
+| `CREATE INDEX CONCURRENTLY` нельзя в транзакции (drizzle гонит всё одной) | заголовок `-- pg-migrate:no-transaction`: оператор за оператором в автокоммите, запись в таблицу миграций как у drizzle |
 | бэкфилл `UPDATE` блокирует таблицу целиком | `-- pg-migrate:batched`: порциями, пока не затронет ноль строк |
 | новому коду на время выкатки нужна старая схема | фазы expand/contract |
 | «Failed query: …» без причины | сообщение, `detail` и `hint` Postgres в тексте ошибки |
@@ -27,15 +103,52 @@
 Плюс план без применения с блокировкой каждого оператора, сверка схемы со снимками drizzle-kit и запуск по схемам
 арендаторов.
 
-## Установка
+## Требования
+
+- Node.js ≥ 24; Postgres 15, 16, 17, 18; `pg ^8.18.0` (node-postgres), необязательно `@types/pg >=8.15.0`.
+- `drizzle-orm >=0.45.2 <0.46 || >=1.0.0-rc.6 <2` с drizzle-kit той же линии. Раскладка каталога обязана совпадать
+  с установленным drizzle-orm: каждая линия drizzle читает только свою раскладку, поэтому всё остальное — отказ до
+  первого запроса (каталог с обеими раскладками или ни с одной — тоже).
+- Пакет CommonJS с декларациями типов. drizzle-orm 1.x только ESM; пакет загружает его через `require()`
+  ES-модулей в Node. Публичные типы не упоминают типов drizzle, а исходники проверяются компилятором против обеих
+  линий.
 
 ```sh
 pnpm add @hoshinotatsuya/pg-migrate drizzle-orm pg
 pnpm add -D drizzle-kit @types/pg
 ```
 
-Peer-зависимости: `drizzle-orm >=0.45.2 <0.46`, `pg ^8.18.0`, необязательно `@types/pg >=8.15.0`. Миграции — обычный
-каталог drizzle-kit (`meta/_journal.json`, `*.sql`, `meta/*_snapshot.json`). Пакет CommonJS с декларациями типов.
+| | drizzle-orm 0.45 + drizzle-kit 0.x | drizzle-orm 1.x (1.0.0-rc.6 и новее) + drizzle-kit 1.x |
+|---|---|---|
+| каталог | `meta/_journal.json` + `NNNN_name.sql` (+ `meta/NNNN_snapshot.json`) | папка на миграцию: `<14-значная метка UTC>_<name>/migration.sql` + `snapshot.json` |
+| таблица миграций | `id, hash, created_at` | `id, hash, created_at, name, applied_at`; таблица 0.45 обновляется на месте при первом прогоне (ниже) |
+| какие миграции ожидают | новее последнего применённого `created_at` | каждая, чьего имени нет в таблице |
+| миграция старше последней применённой | отказ: drizzle пропустил бы её навсегда | по умолчанию отказ: drizzle применил бы её не по порядку; `allowOutOfOrder: true` применяет её со строкой в логе |
+| шаги поверх меток, которые не растут в порядке каталога | отказ (drizzle пропустил бы внутри шага) | разрешено (шаг применяется по именам) |
+| `planMigrations(...).outOfOrder` | всегда пусто | ожидающие миграции старше последней применённой |
+| `detectSchemaDrift` | поддерживается | пока отказ (ниже) |
+| тесты | весь набор (`jest.config.js`) | весь набор ещё раз (`jest.drizzle-1.config.js`), плюс настоящий каталог drizzle-kit 1.0.0-rc.6 против собственного `migrate()` drizzle в обе стороны |
+
+**Таблица миграций 0.45 под drizzle-orm 1.x** обновляется на месте, как это делает сам drizzle-orm 1.x: добавляются
+колонки `name` и `applied_at`, и каждая строка получает имя своей миграции каталога по правилам самого drizzle
+(`created_at` строки, усечённый до целых секунд, затем хэш). pg-migrate делает это сам, под своим advisory-локом,
+одной транзакцией, после проверок-отказов и до `beforeMigrate`: drizzle обновляет таблицу по списку миграций, который
+ему передали, а pg-migrate передаёт по одному шагу. Обновление выбрано вместо отказа, потому что оно аддитивное:
+drizzle-orm 0.45 по-прежнему читает и пишет обновлённую таблицу (он выбирает и вставляет только `id, hash,
+created_at`), так что откат приложения продолжает работать. Два случая — отказ, и ничего не меняется: строка, которой
+не соответствует ни одна миграция каталога (drizzle тоже отказывает; обычно это другое приложение на той же таблице),
+и, после обновления, строка без имени, чей хэш — миграция, не применённая по имени (её записала откатанная версия на
+0.45; drizzle 1.x применил бы эту миграцию второй раз). Отказ печатает `UPDATE`, который записывает имя.
+
+**`detectSchemaDrift` пока только для drizzle-kit 0.x.** drizzle-kit 1.x пишет полный снимок только для первой
+миграции; каждый следующий `snapshot.json` — список изменений относительно родителя (с переименованиями, которые
+каскадом задевают зависимые сущности, и несколькими родителями после слияния), так что схема миграции существует
+только как восстановление всей цепочки самим drizzle-kit. На каталоге 1.x проверка отказывает до любого запроса, а не
+сравнивает с неполной схемой.
+
+**drizzle-orm 1.x — релиз-кандидат** (`latest` в npm всё ещё 0.45). Поддержка 1.x проверена на 1.0.0-rc.6;
+внутренности, на которые она опирается (`migrate` из `drizzle-orm/pg-core`, форма таблицы миграций), могут ещё
+измениться до 1.0.
 
 ## Быстрый старт
 
@@ -51,7 +164,7 @@ import { connectWithRetry, type MigrationReport, runMigrations } from '@hoshinot
  */
 export async function migrate(
   connectionString: string,
-  migrationsFolder: string, // the drizzle-kit output: meta/_journal.json + *.sql
+  migrationsFolder: string, // the drizzle-kit output folder (0.x: meta/_journal.json, 1.x: one folder per migration)
   log: (line: string) => void = console.log,
   signal?: AbortSignal, // e.g. aborted on SIGTERM
 ): Promise<MigrationReport> {
@@ -87,8 +200,11 @@ SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 
 ### `runMigrations(client, options)` → `Promise<MigrationReport>`
 
-Порядок внутри: advisory-лок (`pg_try_advisory_lock` в цикле, потолок `lockWaitMs`) → `lock_timeout` → отказ на
-INVALID-индексах и пропущенных миграциях → `beforeMigrate` → миграции → проверка INVALID после применения →
+Порядок внутри: каталог читается так, как его читает установленный drizzle-orm (раскладка другой линии — отказ до
+любого запроса) → advisory-лок (`pg_try_advisory_lock` в цикле, потолок `lockWaitMs`) → `lock_timeout` → отказ на
+INVALID-индексах и на миграциях, которые drizzle пропустил бы (0.45) или применил не по порядку (1.x) → на 1.x
+обновление на месте таблицы миграций 0.45 → `beforeMigrate` → снова проверка порядка → миграции → проверка INVALID
+после применения →
 `afterMigrate` → в `finally`: откат транзакции, оставленной хуком, `RESET` параметров сессии, снятие лока (каждый шаг
 уборки пробуется, даже если предыдущий упал, и отказ уборки никогда не подменяет исходную ошибку). Отчёт: `steps`
 (`{ tags, kind, durationMs, rows?, batches? }`), `deferred` (contract-миграции, отложенные в фазе `expand`),
@@ -100,13 +216,13 @@ INVALID-индексах и пропущенных миграциях → `befor
 | Опция | По умолчанию | Что делает |
 |---|---|---|
 | `lockKey` | обязательна | ключ advisory-лока, например `'<приложение>:schema-migrations'`; свой у каждого приложения одной базы. Пустой или с пробелами по краям — отказ |
-| `migrationsFolder` | обязательна | каталог drizzle-kit |
+| `migrationsFolder` | обязательна | каталог drizzle-kit: раскладка 0.x с drizzle-orm 0.45, раскладка 1.x с drizzle-orm 1.x ([Требования](#требования)) |
 | `log` | обязательна | `(line) => void` — ход, ожидания, предупреждения |
 | `lockTimeoutMs` | 5 000 | `lock_timeout` операторов миграций, ставится после лока |
 | `lockWaitMs` | 900 000 (15 мин) | потолок ожидания advisory-лока; дальше — отказ с держателем |
 | `lockPollMs` | 2 000 | интервал опроса лока (`> 0`, ≤ 2³¹−1) |
 | `lockKeyHash` | `'hashtext'` | `LOCK_KEY_HASH.hashtext` (32 бита) или `.int8` (первые 64 бита md5). Смена — смена лока: переключать, когда старых миграторов не осталось |
-| `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | журнал drizzle. Журнал по умолчанию общий у всех приложений базы, не задавших свой, а drizzle применяет только миграции новее последней строки журнала: каждому приложению — свой |
+| `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | таблица миграций drizzle. Таблица по умолчанию общая у всех приложений базы, не задавших свою: drizzle 0.45 применяет только миграции новее её последней строки, а drizzle 1.x отказывается обновлять её, пока в ней строки другого приложения. Каждому приложению — своя |
 | `schema` | `public` | схема проверки INVALID-индексов (журнал она НЕ переносит) |
 | `invalidIndexSchemas` | — | ещё схемы для проверки INVALID-индексов |
 | `beforeMigrate`, `afterMigrate` | — | `(client) => Promise<void>` под локом, до/после миграций (пометка базовой миграции, проверка каталога). Хук, оставивший открытую или прерванную транзакцию, — отказ |
@@ -118,6 +234,7 @@ INVALID-индексах и пропущенных миграциях → `befor
 | `transactionPerMigration` | `false` | своя транзакция на миграцию вместо одной на все ожидающие (`ACCESS EXCLUSIVE` ранней не держится весь бэкфилл поздней) |
 | `phase` | — | `MIGRATION_PHASE.expand` / `.contract` (ниже) |
 | `slowMigrationMs` | 60 000 | шаг дольше — строка-предупреждение |
+| `allowOutOfOrder` | `false` | только drizzle-orm 1.x: применить ожидающие миграции старше последней применённой (ветка, влитая после более новой) в порядке каталога со строкой в логе, а не отказать. На 0.45 не действует: там такая миграция — всегда отказ |
 
 <!-- example: examples/deploy-options.ts -->
 ```ts
@@ -163,7 +280,8 @@ export const isExpand = (phase: MigrationPhase): boolean => phase === MIGRATION_
 
 ### Заголовки файлов миграций
 
-Строки `-- pg-migrate:` подряд с первой строки файла `.sql` (`MIGRATION_DIRECTIVE`). Незнакомая директива или
+Строки `-- pg-migrate:` подряд с первой строки файла миграции (`NNNN_name.sql` у drizzle-kit 0.x, `migration.sql`
+у drizzle-kit 1.x; `MIGRATION_DIRECTIVE`). Незнакомая директива или
 параметр — отказ с именем файла: опечатка не должна молча выполнить бэкфилл одним `UPDATE`.
 
 ```sql
@@ -172,7 +290,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS items_status_idx ON items (status)
 ```
 
 Выполняется вне транзакции, оператор за оператором (один оператор на блок `--> statement-breakpoint`), затем
-миграция записывается в журнал drizzle. Каждый оператор обязан быть повторяемым (`IF NOT EXISTS`): отказ оставляет
+миграция записывается в таблицу миграций drizzle той строкой, которую записал бы drizzle. Каждый оператор обязан быть повторяемым (`IF NOT EXISTS`): отказ оставляет
 сделанные операторы без записи в журнале, и следующий деплой выполнит файл снова. Индекс, оставшийся INVALID,
 отвергается до следующего прогона и никогда не записывается применённым.
 
@@ -198,8 +316,10 @@ ALTER TABLE items DROP COLUMN legacy_status
 
 План без применения для `deploy --plan`: шаги (в транзакции / вне / порциями), операторы и блокировка каждого
 (`classifyStatementLock`: `CREATE INDEX` — SHARE, останавливает запись; `CONCURRENTLY` — SHARE UPDATE EXCLUSIVE;
-`ALTER TABLE` — ACCESS EXCLUSIVE; незнакомое — «not classified», а не «безопасно»), отложенные contract-миграции.
-Только чтение журнала, без лока.
+`ALTER TABLE` — ACCESS EXCLUSIVE; незнакомое — «not classified», а не «безопасно»), отложенные contract-миграции и,
+на drizzle-orm 1.x, `outOfOrder`: ожидающие миграции старше последней применённой, на которых `runMigrations` без
+`allowOutOfOrder` отказывает. Только чтение таблицы миграций (таблица 0.45 под 1.x читается так, как её назвало бы
+обновление), без лока.
 
 ### `detectSchemaDrift(client, { migrationsFolder, schema?, ignoreTables?, migrationsSchema?, migrationsTable? })`
 
@@ -207,7 +327,8 @@ ALTER TABLE items DROP COLUMN legacy_status
 недостающие и лишние таблицы, колонки, индексы и ограничения; тип колонки (после нормализации синонимов), NOT NULL,
 наличие DEFAULT, уникальность индекса, INVALID-индексы. Возвращает `SchemaDrift[]` (`{ kind, object, expected?,
 actual? }`). Пределы: DEFAULT сравнивается наличием, а не выражением; ограничения — по именам (первичный ключ — по
-колонкам), не по определению; таблица журнала не в счёт.
+колонкам), не по определению; таблица журнала не в счёт. Пока только каталоги drizzle-kit 0.x: на каталоге 1.x —
+отказ ([почему](#требования)).
 
 <!-- example: examples/plan-and-drift.ts -->
 ```ts
@@ -279,7 +400,8 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 ### Строительные блоки
 
-`refuseInvalidIndexes(client, log, schema?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal)`,
+`refuseInvalidIndexes(client, log, schema?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
+{ allowOutOfOrder? })` (пропуск на 0.45, нарушение порядка на 1.x),
 `migrationFailure(error, lockTimeoutMs?)` (читаемая ошибка: сообщение, detail, hint Postgres, упавшая миграция и вид
 шага, а на 55P03 — кто держит блокировку и безопасен ли повтор), `classifyStatementLock(statement)`.
 
@@ -291,7 +413,7 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 |---|---|---|
 | `MigrationStepError` | упал шаг (в транзакции, вне её или порционный) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
 | `MultiSchemaMigrationError` | упала одна или несколько схем `runMigrationsForSchemas` | `reports` |
-| `Error` | потолок ожидания лока, INVALID-индекс, пропущенная миграция, неверный заголовок или опция, лок держит не эта сессия, хук оставил транзакцию — по возможности до любых изменений | текст с причиной и командой исправления |
+| `Error` | потолок ожидания лока, INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога другой линии drizzle, строки таблицы миграций, которым нельзя дать имя, неверный заголовок или опция, лок держит не эта сессия, хук оставил транзакцию — по возможности до любых изменений | текст с причиной и командой исправления |
 
 Константы (заморожены глубоко): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_PHASE`,
 `NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `STEP_KIND`, `TIMER_LIMIT`. Типы: `MigrateOptions`,
@@ -304,7 +426,9 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 - миграции по одному `lockKey` в каждый момент выполняет не больше одного мигратора и только пока лок держит эта
   сессия;
-- при INVALID-индексах, пропускаемой миграции или неверных заголовках ничего не меняется;
+- ничего не меняется при INVALID-индексах, при миграции, которую drizzle пропустил бы (0.45) или применил не по
+  порядку (1.x, без `allowOutOfOrder`), при каталоге, не совпадающем с установленным drizzle-orm, или при неверных
+  заголовках;
 - миграция записывается применённой только после успеха её операторов и без оставленного INVALID-индекса;
 - лок и параметры сессии снимаются на любом выходе; наружу — исходный отказ.
 
@@ -314,36 +438,38 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
   годятся;
 - идущую миграцию drizzle `signal` не прерывает — закройте соединение, и сервер её откатит;
 - шаги вне транзакции и порционные не атомарны: пишите их повторяемыми;
-- сверка схемы сравнивает наличие DEFAULT (не выражение) и ограничения по именам;
+- сверка схемы сравнивает наличие DEFAULT (не выражение) и ограничения по именам и пока поддерживает только каталоги
+  drizzle-kit 0.x;
+- поддержка drizzle-orm 1.x проверена на 1.0.0-rc.6, релиз-кандидате;
 - ключи `hashtext` — 32 бита: на базе, которую делят много приложений, лучше `lockKeyHash: 'int8'`.
-
-## Совместимость
-
-- Node.js ≥ 24.
-- Postgres 15, 16, 17, 18.
-- drizzle-orm `>=0.45.2 <0.46` (формат журнала drizzle-kit этой линии), pg `^8.18.0`.
 
 ## Поведение при отказе
 
 Закрыт по умолчанию и, где возможно, до любых изменений: незнакомая директива заголовка, нецифровой параметр, пустой
-ключ лока, неверные опции времени, INVALID-индекс, пропущенная или неупорядоченная миграция, лок у чужой сессии, хук,
-оставивший транзакцию, — каждое это отказ с причиной, а не предупреждение. Незнакомый оператор классификация
+ключ лока, неверные опции времени, INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога, не
+совпадающая с установленным drizzle-orm (или обе раскладки, или ни одной), строка таблицы миграций, которой не
+соответствует ни одна миграция каталога, лок у чужой сессии, хук, оставивший транзакцию, — каждое это отказ с
+причиной, а не предупреждение. Незнакомый оператор классификация
 блокировок называет «not classified», а не «безопасно».
 
 ## Тесты и разработка
 
 ```sh
 pnpm install
-pnpm test        # поднимает postgres:17 в docker, гонит набор группами
-pnpm typecheck   # исходники и examples/
+pnpm test        # starts postgres:17 in docker, runs the suite in groups: against drizzle-orm 0.45, then 1.x
+pnpm typecheck   # sources against both drizzle lines, and examples/
 pnpm lint
 pnpm build
 ```
 
 `pnpm test` нужен Docker (`scripts/with-postgres.sh`; задан `PG_TEST_URL` с адресом суперпользователя — docker не
 нужен; `PG_TEST_IMAGE` — другой образ). Jest идёт через `jest-groups`: группы не больше 300 тестов, не больше двух
-воркеров, строго одна за другой; пропущенные тесты — отказ. Каждый тест — в своей базе с синтетическими миграциями в
-формате drizzle-kit; журнал, шаги вне транзакции, лок и уборка проверяются и под ролью владельца базы без суперправ.
+воркеров, строго одна за другой; пропущенные тесты — отказ. `pnpm test` — два прогона: `test:drizzle-0.45`
+(`jest.config.js`, корневой drizzle-orm 0.45) и `test:drizzle-1` (`jest.drizzle-1.config.js`, drizzle-orm 1.x из
+пакета рабочего пространства `test-deps/drizzle-1`, каталоги в раскладке drizzle-kit 1.x). Спеки только одной линии —
+`*.journal.*.spec.ts` (0.45) и `*.folders.*.spec.ts` (1.x). Каждый тест — в своей базе с синтетическими миграциями в
+формате drizzle-kit, а прогон 1.x ещё и с настоящим каталогом drizzle-kit 1.0.0-rc.6 (`test-fixtures/drizzle-kit-1`);
+журнал, шаги вне транзакции, лок и уборка проверяются и под ролью владельца базы без суперправ.
 
 ## Лицензия
 

@@ -7,10 +7,6 @@
     "count": 2,
     "reason": "SessionTransaction is derived from the values of the SESSION_TRANSACTION dictionary and does not exist without it; apart, the type and the dictionary would drift"
   },
-  "src/refuse-skipped-migrations.ts": {
-    "count": 2,
-    "reason": "readJournalTags reads drizzle-kit journal tags in readMigrationFiles order — a step of refuseSkippedMigrations, never called outside it"
-  },
   "src/testing/test-database.ts": {
     "count": 3,
     "reason": "suite fixture: a separate database per test, writing a migrations folder and cleaning it up; not part of the build, read as a whole next to the specs"

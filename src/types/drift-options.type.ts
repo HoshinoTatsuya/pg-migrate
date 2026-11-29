@@ -1,6 +1,9 @@
 /** Schema drift check options. */
 export interface DriftOptions {
-  /** drizzle-kit migrations folder: `meta/_journal.json` and `meta/<idx>_snapshot.json`. */
+  /**
+   * drizzle-kit migrations folder: `meta/_journal.json` and `meta/<idx>_snapshot.json` (0.x) or
+   * `<name>/migration.sql` and `<name>/snapshot.json` (1.x).
+   */
   readonly migrationsFolder: string;
   /**
    * Schema for snapshot tables recorded without a schema (`schema: ""`); default

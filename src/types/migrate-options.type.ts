@@ -6,7 +6,10 @@ import type { MigrationPhase } from './migration-phase.type';
 export interface MigrateOptions {
   /** Advisory lock key: `'<service>:schema-migrations'`. Each service of one database has its own. */
   readonly lockKey: string;
-  /** drizzle-kit migrations folder (`meta/_journal.json` + `*.sql`). */
+  /**
+   * drizzle-kit migrations folder: `meta/_journal.json` + `*.sql` (drizzle-kit 0.x, with drizzle-orm 0.45)
+   * or one `<timestamp>_<name>/migration.sql` folder per migration (drizzle-kit 1.x, with drizzle-orm 1.x).
+   */
   readonly migrationsFolder: string;
   readonly lockTimeoutMs?: number;
   /** Advisory lock wait ceiling (default MIGRATE_DEFAULTS.LOCK_WAIT_MS). */
@@ -103,4 +106,11 @@ export interface MigrateOptions {
   readonly phase?: MigrationPhase;
   /** A migration longer than this gets a warning line (default `MIGRATE_DEFAULTS.SLOW_MIGRATION_MS`). */
   readonly slowMigrationMs?: number;
+  /**
+   * drizzle-orm 1.x only: apply pending migrations that are older than the last applied one (a branch
+   * merged after a newer one), in folder order, with a log line. drizzle 1.x applies them silently;
+   * pg-migrate refuses by default, naming them. No effect on 0.45, where drizzle would skip such a
+   * migration forever and pg-migrate always refuses.
+   */
+  readonly allowOutOfOrder?: boolean;
 }

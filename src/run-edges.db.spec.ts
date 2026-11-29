@@ -4,6 +4,7 @@ import { NO_TRANSACTION_MARKER } from './constants/no-transaction-marker.constan
 import { MultiSchemaMigrationError } from './multi-schema-migration.error';
 import { runMigrations } from './run-migrations';
 import { runMigrationsForSchemas } from './run-migrations-for-schemas';
+import { migrationNames } from './testing/migration-names';
 import { migratorDatabase } from './testing/migrator-database';
 import { createTestDatabase, writeMigrations } from './testing/test-database';
 import { waitUntil } from './testing/wait-until';
@@ -96,7 +97,9 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
       },
     ]);
     const report = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    expect(report.steps.map((step) => [step.tags, step.batches])).toEqual([[['0001_fill'], 4]]);
+    expect(report.steps.map((step) => [step.tags, step.batches])).toEqual([
+      [[migrationNames.of('0001_fill')], 4],
+    ]);
     expect((await client.query('SELECT count(*)::int AS n FROM big WHERE NOT done')).rows[0].n).toBe(0);
   });
 
@@ -116,7 +119,7 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
       (error: unknown) => error as Error,
     );
     expect(outside.message).toContain('journal unavailable');
-    expect(outside.message).toContain('migration: 0001_idx (outside a transaction)');
+    expect(outside.message).toContain(`migration: ${migrationNames.of('0001_idx')} (outside a transaction)`);
     state.folder = writeMigrations([
       TABLE,
       {
@@ -129,7 +132,7 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
       passed,
       (error: unknown) => error as Error,
     );
-    expect(batched.message).toContain('migration: 0001_fill (outside a transaction)');
+    expect(batched.message).toContain(`migration: ${migrationNames.of('0001_fill')} (outside a transaction)`);
   });
 
   it('cleanupInvalidIndexes: DROP INDEX CONCURRENTLY refused: a step failure with the tag and the INVALID index left, no repeat', async () => {
@@ -149,7 +152,9 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
         lockTimeoutRetry: { attempts: 3, backoffMs: 10 },
         cleanupInvalidIndexes: true,
       }).then(passed, (error: unknown) => error as Error);
-      expect(failure.message).toContain('migration: 0001_idx (outside a transaction)');
+      expect(failure.message).toContain(
+        `migration: ${migrationNames.of('0001_idx')} (outside a transaction)`,
+      );
       expect(failure.message).toContain('INVALID indexes left: public.big_name_idx');
       expect(
         state.lines.some((line) => line.includes('INVALID index "public"."big_name_idx" not removed')),
@@ -257,26 +262,5 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
       "SELECT nspname AS name FROM pg_namespace WHERE nspname LIKE 'tenant\\_%' ORDER BY 1",
     );
     expect(schemas.rows.map((row) => row.name)).toEqual(['tenant_x']);
-  });
-
-  it('a new migration with the same when timestamp as an applied one is refused as skipped, not as "edited"', async () => {
-    const FIRST = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
-    state.folder = writeMigrations([FIRST]);
-    const client = await connect();
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    state.folder = writeMigrations([
-      FIRST,
-      { tag: '0001_b', when: BASE, statements: ['CREATE TABLE b (x integer)'] },
-    ]);
-    const failure = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }).then(
-      passed,
-      (error: unknown) => error as Error,
-    );
-    expect(failure.message).toContain('0001_b');
-    expect(failure.message).toContain('drizzle would skip');
-    // Twin: the same file with an edited text is a log line, not a refusal.
-    state.folder = writeMigrations([{ ...FIRST, statements: ['CREATE TABLE a (x integer, y text)'] }]);
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    expect(state.lines.some((line) => line.includes('edited after being applied: 0000_a'))).toBe(true);
   });
 });

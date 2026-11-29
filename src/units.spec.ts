@@ -1,5 +1,3 @@
-import type { MigrationMeta } from 'drizzle-orm/migrator';
-
 import { abortableDelay } from './abortable-delay';
 import { classifyStatementLock } from './classify-statement-lock';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
@@ -17,7 +15,7 @@ import type { PendingMigration } from './types/pending-migration.type';
 const migration = (tag: string, when: number, header = ''): PendingMigration => ({
   index: 0,
   tag,
-  file: { sql: ['SELECT 1'], bps: true, folderMillis: when, hash: tag } as MigrationMeta,
+  file: { sql: ['SELECT 1'], bps: true, folderMillis: when, hash: tag, name: tag },
   directives: readDirectives(tag, `${header}\nSELECT 1`),
 });
 
@@ -68,36 +66,51 @@ describe('step split', () => {
     const c = migration('c', 3, '-- pg-migrate:no-transaction');
     const d = migration('d', 4);
     const e = migration('e', 5);
-    expect(planSteps([a, b], { transactionPerMigration: false, phase: undefined }).steps).toEqual([
-      { kind: STEP_KIND.transaction, migrations: [a, b] },
-    ]);
     expect(
-      planSteps([a, b, c, d, e], { transactionPerMigration: false, phase: undefined }).steps.map((step) => [
-        step.kind,
-        step.migrations.map((m) => m.tag),
-      ]),
+      planSteps([a, b], { transactionPerMigration: false, phase: undefined, line: '0.45' }).steps,
+    ).toEqual([{ kind: STEP_KIND.transaction, migrations: [a, b] }]);
+    expect(
+      planSteps([a, b, c, d, e], {
+        transactionPerMigration: false,
+        phase: undefined,
+        line: '0.45',
+      }).steps.map((step) => [step.kind, step.migrations.map((m) => m.tag)]),
     ).toEqual([
       [STEP_KIND.transaction, ['a', 'b']],
       [STEP_KIND.noTransaction, ['c']],
       [STEP_KIND.transaction, ['d', 'e']],
     ]);
     expect(
-      planSteps([a, b], { transactionPerMigration: true, phase: undefined }).steps.map((step) =>
+      planSteps([a, b], { transactionPerMigration: true, phase: undefined, line: '0.45' }).steps.map((step) =>
         step.migrations.map((m) => m.tag),
       ),
     ).toEqual([['a'], ['b']]);
-    expect(planSteps([], { transactionPerMigration: false, phase: undefined }).steps).toEqual([]);
+    expect(planSteps([], { transactionPerMigration: false, phase: undefined, line: '0.45' }).steps).toEqual(
+      [],
+    );
   });
 
   it('unordered timestamps are refused only when splitting into steps (equal ones too)', () => {
     const unordered = [migration('a', 2), migration('b', 1)];
-    expect(planSteps(unordered, { transactionPerMigration: false, phase: undefined }).steps).toHaveLength(1);
-    expect(() => planSteps(unordered, { transactionPerMigration: true, phase: undefined })).toThrow(
-      'migration timestamps out of order: b (when 1) is not newer than a (when 2)',
-    );
+    expect(
+      planSteps(unordered, { transactionPerMigration: false, phase: undefined, line: '0.45' }).steps,
+    ).toHaveLength(1);
     expect(() =>
-      planSteps([migration('a', 2), migration('b', 2)], { transactionPerMigration: true, phase: undefined }),
+      planSteps(unordered, { transactionPerMigration: true, phase: undefined, line: '0.45' }),
+    ).toThrow('migration timestamps out of order: b (when 1) is not newer than a (when 2)');
+    expect(() =>
+      planSteps([migration('a', 2), migration('b', 2)], {
+        transactionPerMigration: true,
+        phase: undefined,
+        line: '0.45',
+      }),
     ).toThrow('out of order');
+    // drizzle 1.x applies a step's migrations by name: the same split is not refused there.
+    expect(
+      planSteps(unordered, { transactionPerMigration: true, phase: undefined, line: '1' }).steps.map((step) =>
+        step.migrations.map((m) => m.tag),
+      ),
+    ).toEqual([['a'], ['b']]);
   });
 
   it('phases: expand defers from the first contract one; contract first in the list is not refused', () => {
@@ -105,14 +118,20 @@ describe('step split', () => {
     const { steps, deferred } = planSteps([migration('a', 1), contract, migration('d', 3)], {
       transactionPerMigration: false,
       phase: 'expand',
+      line: '0.45',
     });
     expect(steps.flatMap((step) => step.migrations.map((m) => m.tag))).toEqual(['a']);
     expect(deferred.map((m) => m.tag)).toEqual(['c', 'd']);
     expect(
-      planSteps([contract, migration('d', 3)], { transactionPerMigration: false, phase: 'contract' }).steps,
+      planSteps([contract, migration('d', 3)], {
+        transactionPerMigration: false,
+        phase: 'contract',
+        line: '0.45',
+      }).steps,
     ).toHaveLength(1);
     expect(
-      planSteps([migration('a', 1)], { transactionPerMigration: false, phase: 'expand' }).deferred,
+      planSteps([migration('a', 1)], { transactionPerMigration: false, phase: 'expand', line: '0.45' })
+        .deferred,
     ).toEqual([]);
   });
 });

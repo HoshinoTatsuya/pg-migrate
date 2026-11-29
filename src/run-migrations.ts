@@ -9,14 +9,16 @@ import { STEP_KIND } from './constants/step-kind.constant';
 import { isLockTimeout } from './is-lock-timeout';
 import { migrationFailure } from './migration-failure';
 import { MigrationStepError } from './migration-step.error';
+import { readMigrationsFolder } from './read-migrations-folder';
 import { refuseInvalidIndexes } from './refuse-invalid-indexes';
 import { refuseLockHeldElsewhere } from './refuse-lock-held-elsewhere';
 import { refuseOpenTransaction } from './refuse-open-transaction';
-import { refuseSkippedMigrations } from './refuse-skipped-migrations';
+import { refuseUnappliedMigrations } from './refuse-unapplied-migrations';
 import { resolveMigrateSettings } from './resolve-migrate-settings';
 import { retryPauseMs } from './retry-pause-ms';
 import type { MigrateOptions } from './types/migrate-options.type';
 import type { MigrationReport } from './types/migration-report.type';
+import { upgradeJournalTable } from './upgrade-journal-table';
 import { withLostConnection } from './with-lost-connection';
 
 /**
@@ -24,12 +26,16 @@ import { withLostConnection } from './with-lost-connection';
  *
  * The client is one connection (not a pool): the lock is per session, and the checks, the hooks and the
  * migrations themselves must run in the same session that holds it. Order:
+ *  0. before any query, the folder is read as the installed drizzle-orm reads it (`readMigrationsFolder`:
+ *     a drizzle-kit 0.x folder with drizzle-orm 0.45, a 1.x folder with 1.x, anything else a refusal);
  *  1. the advisory lock: a second run waits for the first instead of applying the same thing;
  *  2. `lock_timeout` AFTER the lock: the waiting second run holds no tables, and
  *     there is no reason to limit its wait (otherwise it would refuse while the first
  *     one is honestly working);
- *  3. refusal on INVALID indexes and on a migration drizzle would silently
- *     skip (a timestamp older than the last applied one), before any change;
+ *  3. refusal on INVALID indexes and on a migration drizzle would not apply in order (0.45: a timestamp
+ *     older than the last applied one is skipped silently; 1.x: it is applied out of order, refused unless
+ *     `allowOutOfOrder`), before any change; on 1.x, then the in-place upgrade of a 0.45 migrations table
+ *     (`upgradeJournalTable`, the same one drizzle 1.x makes);
  *  4. beforeMigrate (if it left a transaction open or aborted, a refusal: the steps
  *     would run inside it, and CREATE INDEX CONCURRENTLY would fail with 25001) →
  *     the skip check again (the hook may have written the journal) →
@@ -58,6 +64,8 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
         '(drizzle default, shared by the services of the database); a separate journal is the migrationsSchema option',
     );
   }
+  const folder = readMigrationsFolder(options.migrationsFolder);
+  const allowOutOfOrder = options.allowOutOfOrder === true;
   options.signal?.throwIfAborted();
   let lost: Error | undefined;
   const onError = (error: Error): void => {
@@ -91,17 +99,38 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
         }
       };
       await refuseInvalid();
-      await refuseSkippedMigrations(client, options.log, options.migrationsFolder, settings.journal);
+      // The same check runs again after the hook: its lines (edited, out of order) once per run.
+      const applied = await refuseUnappliedMigrations(
+        client,
+        announceOnce,
+        folder,
+        settings.journal,
+        allowOutOfOrder,
+      );
+      if (applied !== undefined) {
+        await upgradeJournalTable(client, applied, options.log);
+      }
       await options.beforeMigrate?.(client);
       await refuseOpenTransaction(client, 'beforeMigrate');
       options.signal?.throwIfAborted();
       // The hook (marking the base migration) writes to the journal: a skip may have appeared after the first check.
-      await refuseSkippedMigrations(client, options.log, options.migrationsFolder, settings.journal);
-      let applied: Awaited<ReturnType<typeof applyMigrations>> | undefined;
-      for (let attempt = 1; applied === undefined; attempt += 1) {
+      const afterHook = await refuseUnappliedMigrations(
+        client,
+        announceOnce,
+        folder,
+        settings.journal,
+        allowOutOfOrder,
+      );
+      if (afterHook !== undefined) {
+        // The hook may have created the table itself, in the 0.45 shape.
+        await upgradeJournalTable(client, afterHook, options.log);
+      }
+      let done: Awaited<ReturnType<typeof applyMigrations>> | undefined;
+      for (let attempt = 1; done === undefined; attempt += 1) {
         try {
-          applied = await applyMigrations(client, options.migrationsFolder, {
+          done = await applyMigrations(client, folder, {
             journal: settings.journal,
+            line: folder.line,
             log: options.log,
             lockTimeoutMs: settings.lockTimeoutMs,
             noTransactionLockTimeoutMs: settings.noTransactionLockTimeoutMs,
@@ -147,8 +176,8 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
       await options.afterMigrate?.(client);
       options.log('migrations applied');
       report = {
-        steps: applied.steps,
-        deferred: applied.deferred,
+        steps: done.steps,
+        deferred: done.deferred,
         durationMs: performance.now() - startedAt,
       };
     } catch (error) {

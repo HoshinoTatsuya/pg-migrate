@@ -8,12 +8,13 @@ import { planSteps } from './plan-steps';
 import { runBatchedStep } from './run-batched-step';
 import { runNoTransactionStep } from './run-no-transaction-step';
 import type { ApplyContext } from './types/apply-context.type';
+import type { MigrationsFolder } from './types/migrations-folder.type';
 import type { StepReport } from './types/step-report.type';
 
 /**
  * Applies pending migrations in steps (`planSteps`): transactional ones with the same
- * `dialect.migrate` as drizzle's `migrate` (one transaction per step, drizzle hashes and
- * journal), marked ones outside a transaction (`runNoTransactionStep`) or
+ * function drizzle's `migrate` calls (one transaction per step, drizzle hashes and
+ * journal; `drizzleMigrate`), marked ones outside a transaction (`runNoTransactionStep`) or
  * in batches (`runBatchedStep`). Without marks and without `transactionPerMigration`:
  * exactly one drizzle transaction for all pending ones, as before 0.4.0.
  *
@@ -23,13 +24,14 @@ import type { StepReport } from './types/step-report.type';
  */
 export async function applyMigrations(
   client: Client,
-  migrationsFolder: string,
+  folder: MigrationsFolder,
   context: ApplyContext,
 ): Promise<{ steps: StepReport[]; deferred: string[] }> {
-  const pending = await pendingMigrations(client, migrationsFolder, context.journal);
+  const pending = await pendingMigrations(client, folder, context.journal);
   const { steps, deferred } = planSteps(pending, {
     transactionPerMigration: context.transactionPerMigration,
     phase: context.phase,
+    line: folder.line,
   });
   if (deferred.length > 0) {
     context.log(

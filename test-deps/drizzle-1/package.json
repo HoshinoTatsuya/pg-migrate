@@ -1,0 +1,10 @@
+{
+  "name": "pg-migrate-test-deps-drizzle-1",
+  "private": true,
+  "description": "drizzle-orm 1.x for the package's second test run (jest.drizzle-1.config.js) and typecheck (tsconfig.drizzle-1.json): a separate workspace package, so the drizzle-orm 1.x peers (pg, @types/pg) resolve inside it and the root keeps drizzle-orm 0.45.",
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "drizzle-orm": "1.0.0-rc.6",
+    "pg": "8.18.0"
+  }
+}

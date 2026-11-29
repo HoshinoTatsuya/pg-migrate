@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Client } from 'pg';
+
+import { DRIZZLE_LINE } from '../constants/drizzle-line.constant';
+import { TEST_DRIZZLE_LINE } from './drizzle-line';
 import { dropDatabase } from './drop-database';
+import { migrationNames } from './migration-names';
 
 /** A separate database per test: migrations and locks of one test are not visible to another. */
 export const createTestDatabase = async (
@@ -29,13 +33,27 @@ export const createTestDatabase = async (
 };
 
 /**
- * A migrations folder in drizzle-kit format: `meta/_journal.json` and `<tag>.sql`,
- * statements separated by `--> statement-breakpoint`.
+ * A migrations folder in the drizzle-kit layout of this run's line (`TEST_DRIZZLE_LINE`), statements
+ * separated by `--> statement-breakpoint`. 0.x: `meta/_journal.json` and `<tag>.sql`, `when` as given
+ * (default: one millisecond apart). 1.x: `<UTC timestamp of when>_<tag>/migration.sql`, `when` in whole
+ * seconds (default: one second apart, so that the folder order is the list order); the name is recorded
+ * in `migrationNames`.
  */
 export const writeMigrations = (
   migrations: ReadonlyArray<{ tag: string; statements: readonly string[]; when?: number }>,
 ): string => {
   const folder = mkdtempSync(join(tmpdir(), 'pg-migrate-spec-'));
+  if (TEST_DRIZZLE_LINE === DRIZZLE_LINE.v1) {
+    migrations.forEach(({ tag, statements, when }, idx) => {
+      const at = new Date(when ?? 1_700_000_000_000 + idx * 1000);
+      const stamp = at.toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const name = `${stamp}_${tag}`;
+      migrationNames.byTag.set(tag, name);
+      mkdirSync(join(folder, name));
+      writeFileSync(join(folder, name, 'migration.sql'), statements.join('\n--> statement-breakpoint\n'));
+    });
+    return folder;
+  }
   mkdirSync(join(folder, 'meta'));
   writeFileSync(
     join(folder, 'meta', '_journal.json'),

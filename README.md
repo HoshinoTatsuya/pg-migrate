@@ -5,20 +5,97 @@
 
 [Russian version](README.ru.md) · [Changelog](CHANGELOG.md)
 
-A deploy-time runner for [drizzle-kit](https://orm.drizzle.team/kit-docs/overview) migrations on Postgres that
-refuses to do the dangerous thing quietly.
+With drizzle-kit migrations applied on deploy, two replicas can migrate at the same time, a migration can wait
+without limit behind someone's open transaction, and the deploy reports success over an INVALID index left by a
+failed `CREATE INDEX CONCURRENTLY`; pg-migrate runs the same drizzle-kit folder under an advisory lock and
+`lock_timeout`, and refuses the INVALID index before changing anything.
+
+```sh
+pnpm add @hoshinotatsuya/pg-migrate drizzle-orm pg
+```
+
+<!-- example: examples/deploy-step.ts -->
+```ts
+import { connectWithRetry, runMigrations } from '@hoshinotatsuya/pg-migrate';
+
+/** The deploy step that runs before the new version starts (Kubernetes job, init container, release phase). */
+export async function deploy(databaseUrl: string): Promise<void> {
+  const client = await connectWithRetry({ connectionString: databaseUrl }, 60_000, 2_000, console.log);
+  try {
+    await runMigrations(client, {
+      lockKey: 'billing:schema-migrations', // a second replica waits here instead of migrating in parallel
+      migrationsFolder: './drizzle', // the drizzle-kit output folder, 0.x or 1.x layout
+      log: console.log,
+    });
+  } finally {
+    await client.end();
+  }
+}
+```
+
+## Why not X?
+
+pg-migrate is a runner for an existing drizzle-kit folder. It does not generate migrations and has no migration
+format of its own; drizzle-kit stays the tool that writes them, and drizzle-orm's own migrator applies the transactional
+steps.
+
+| | drizzle `migrate()`, drizzle-orm 0.45 | drizzle `migrate()`, drizzle-orm 1.0 (rc) | pg-migrate |
+|---|---|---|---|
+| two migrators at once | no lock ([#874](https://github.com/drizzle-team/drizzle-orm/issues/874), open) | no lock ([PR #6451](https://github.com/drizzle-team/drizzle-orm/pull/6451) closed without merging) | session advisory lock, wait ceiling, holder logged |
+| a table locked by a long transaction | no `lock_timeout` is set: the wait is as long as the server's own setting allows | the same | `lock_timeout` set after the advisory lock is taken |
+| a migration merged after a newer one | skipped, silently and for good | applied out of order, silently | refused with the names; on 1.x `allowOutOfOrder` applies it |
+| an INVALID index from a failed `CREATE INDEX CONCURRENTLY` | not checked | not checked | refusal before any change, with the fix command |
+| `CREATE INDEX CONCURRENTLY` in a migration | fails: all pending migrations run in one transaction ([#860](https://github.com/drizzle-team/drizzle-orm/issues/860), open) | the same | `-- pg-migrate:no-transaction` header |
+| what it needs | nothing beyond drizzle-orm | nothing beyond drizzle-orm | drizzle-orm and `pg` (node-postgres only), a session, not a transaction-mode pooler |
+
+| Tool | What it is | What it does that pg-migrate does not | Together with pg-migrate |
+|---|---|---|---|
+| [squawk](https://squawkhq.com/docs/) | a linter: reads migration SQL, does not run it | many rules for dangerous statements (for example `require-concurrent-index-creation`, `adding-not-nullable-field`), checked in a pull request before anything runs | complements it: lint the drizzle-kit `.sql` files with squawk in CI, run them with pg-migrate on deploy |
+| [pgroll](https://github.com/xataio/pgroll) | a Go binary with its own JSON migration operations | serves the old and the new schema version at once (views over the tables, `start` / `complete` / `rollback`), so a column change needs no expand/contract by hand | a different migration model: it replaces the drizzle-kit folder rather than runs it |
+| [graphile-migrate](https://github.com/graphile/migrate) | a plain-SQL migration tool with its own folder (`current.sql`, `commit`) | fast local iteration (`watch` re-runs the current migration), hash-checked committed migrations | a different workflow: it replaces drizzle-kit's migrations rather than runs them |
+| a few lines around `migrate()` (`pg_advisory_lock`, `SET lock_timeout`) | your own deploy script | no dependency; enough while no migration needs `CONCURRENTLY` and branches are merged in order | drizzle still runs every pending migration in one transaction, and nothing in those lines checks INVALID indexes or the order of merged migrations |
+
+## What it does
+
+- Applies a drizzle-kit 0.x or 1.x folder with drizzle's own migrator, hashes and migrations table, so a database
+  migrated by drizzle and one migrated by pg-migrate agree ([Requirements](#requirements)).
+- Takes a session advisory lock with a wait ceiling, then sets `lock_timeout`; optional retries on 55P03
+  ([`runMigrations`](#runmigrationsclient-options--promisemigrationreport)).
+- Refuses before any change on INVALID indexes and on migrations drizzle would skip (0.45) or apply out of order
+  (1.x) ([Failure behavior](#failure-behavior)).
+- Runs a migration outside a transaction (`CREATE INDEX CONCURRENTLY`) or in batches (backfills), chosen by a
+  header line in the migration file ([Migration file headers](#migration-file-headers)).
+- Expand/contract phases for rollouts where old and new code run side by side
+  ([Migration file headers](#migration-file-headers)).
+- A read-only plan with the lock each statement takes, and a schema drift check against drizzle-kit 0.x snapshots
+  ([`planMigrations`](#planmigrationsclient-options-and-formatmigrationplanplan),
+  [`detectSchemaDrift`](#detectschemadriftclient--migrationsfolder-schema-ignoretables-migrationsschema-migrationstable-)).
+- The same migrations over a schema per tenant
+  ([`runMigrationsForSchemas`](#runmigrationsforschemasclient--schemas-continueonerror-migrateoptions-)).
+
+## Contents
+
+- [Deploy failures, one by one](#deploy-failures-one-by-one)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [API](#api)
+- [Guarantees & limits](#guarantees--limits)
+- [Failure behavior](#failure-behavior)
+- [Testing & development](#testing--development)
+
+## Deploy failures, one by one
 
 drizzle-orm's `migrate()` is fine on a laptop. In a deployment it meets two replicas starting at once, a long
 transaction holding a table, a failed `CREATE INDEX CONCURRENTLY`, a migration branch merged after a newer one, and
-a pod killed mid-run. This package runs the same migrations (same folder, same journal, same hashes) with:
+a pod killed mid-run. This package runs the same migrations (same folder, same migrations table, same hashes) with:
 
 | Problem | What the package does |
 |---|---|
 | two migrators at once | a session advisory lock; the second waits with a ceiling (`lockWaitMs`) and logs who holds the lock every 30 s |
 | a migration waits forever behind a long transaction and blocks every query queued behind it | `lock_timeout` (5 s) set **after** the lock is taken; optional retry on 55P03 |
 | an INVALID index left by a failed `CREATE INDEX CONCURRENTLY` | refusal before any change, with the exact `REINDEX`/`DROP` command |
-| drizzle silently skips a migration whose timestamp is older than the last applied one | refusal with the names of such migrations |
-| `CREATE INDEX CONCURRENTLY` cannot run in a transaction (drizzle runs everything in one) | `-- pg-migrate:no-transaction` header: statement by statement in autocommit, recorded in the journal as drizzle would |
+| drizzle 0.45 silently skips a migration whose timestamp is older than the last applied one; drizzle 1.x silently applies it out of order | refusal with the names of such migrations (on 1.x, `allowOutOfOrder` applies them with a log line) |
+| `CREATE INDEX CONCURRENTLY` cannot run in a transaction (drizzle runs everything in one) | `-- pg-migrate:no-transaction` header: statement by statement in autocommit, recorded in the migrations table as drizzle would |
 | a backfill `UPDATE` locks the whole table | `-- pg-migrate:batched`: repeated in chunks until zero rows |
 | new code needs the old schema during rollout | expand/contract phases |
 | "Failed query: …" without the reason | the Postgres message, `detail` and `hint` in the error text |
@@ -27,16 +104,52 @@ a pod killed mid-run. This package runs the same migrations (same folder, same j
 Plus a read-only plan with the lock each statement takes, a schema drift check against drizzle-kit snapshots, and a
 schema-per-tenant runner.
 
-## Install
+## Requirements
+
+- Node.js ≥ 24; Postgres 15, 16, 17, 18; `pg ^8.18.0` (node-postgres), optionally `@types/pg >=8.15.0`.
+- `drizzle-orm >=0.45.2 <0.46 || >=1.0.0-rc.6 <2`, with the drizzle-kit of the same line. The folder layout must
+  match the installed drizzle-orm: each drizzle line reads only its own layout, so anything else is a refusal
+  before the first query (a folder with both layouts, or neither, too).
+- CommonJS package with type declarations. drizzle-orm 1.x is ESM-only; the package loads it with Node's
+  `require()` of ES modules. The public types do not mention drizzle types, and the sources are type-checked
+  against both lines.
 
 ```sh
 pnpm add @hoshinotatsuya/pg-migrate drizzle-orm pg
 pnpm add -D drizzle-kit @types/pg
 ```
 
-Peer dependencies: `drizzle-orm >=0.45.2 <0.46`, `pg ^8.18.0`, optionally `@types/pg >=8.15.0`. Migrations are the
-ordinary drizzle-kit output folder (`meta/_journal.json`, `*.sql`, `meta/*_snapshot.json`). CommonJS package with
-type declarations.
+| | drizzle-orm 0.45 + drizzle-kit 0.x | drizzle-orm 1.x (1.0.0-rc.6 and later) + drizzle-kit 1.x |
+|---|---|---|
+| folder | `meta/_journal.json` + `NNNN_name.sql` (+ `meta/NNNN_snapshot.json`) | one folder per migration: `<14-digit UTC timestamp>_<name>/migration.sql` + `snapshot.json` |
+| migrations table | `id, hash, created_at` | `id, hash, created_at, name, applied_at`; a 0.45 table is upgraded in place on the first run (below) |
+| which migrations are pending | newer than the last applied `created_at` | every one whose name is not in the table |
+| a migration older than the last applied one | refused: drizzle would skip it forever | refused by default: drizzle would apply it out of order; `allowOutOfOrder: true` applies it with a log line |
+| steps over timestamps that do not increase in folder order | refused (drizzle would skip inside a step) | allowed (a step is applied by name) |
+| `planMigrations(...).outOfOrder` | always empty | the pending migrations older than the last applied one |
+| `detectSchemaDrift` | supported | refused for now (below) |
+| tested | the whole suite (`jest.config.js`) | the whole suite again (`jest.drizzle-1.config.js`), plus a real drizzle-kit 1.0.0-rc.6 folder against drizzle's own `migrate()` in both directions |
+
+**A 0.45 migrations table under drizzle-orm 1.x** is upgraded in place, as drizzle-orm 1.x itself does: the `name`
+and `applied_at` columns are added and every row gets the name of its folder migration, by drizzle's own rules
+(the row's `created_at` truncated to whole seconds, then the hash). pg-migrate does it itself, under its advisory
+lock, in one transaction, after the refusal checks and before `beforeMigrate`: drizzle upgrades with the list of
+migrations it is given, and pg-migrate gives it one step at a time. The upgrade was chosen over a refusal because
+it is additive: drizzle-orm 0.45 still reads and writes the upgraded table (it selects and inserts only `id, hash,
+created_at`), so a rollback of the application keeps working. Two cases are refused instead, with nothing changed:
+a row that matches no folder migration (drizzle refuses it as well; usually another application sharing the
+table), and, after the upgrade, a row without a name whose hash is a migration not applied by name (written by a
+rolled-back 0.45 version; drizzle 1.x would apply that migration a second time). The refusal prints the `UPDATE`
+that records the name.
+
+**`detectSchemaDrift` is drizzle-kit 0.x only for now.** drizzle-kit 1.x writes a full snapshot only for the first
+migration; every later `snapshot.json` is a list of changes against its parent (with renames that cascade and
+several parents after a merge), so the schema of a migration exists only as drizzle-kit's reconstruction of the
+whole chain. On a 1.x folder the check refuses before any query instead of comparing against a partial schema.
+
+**drizzle-orm 1.x is a release candidate** (`latest` on npm is still 0.45). The 1.x support is tested against
+1.0.0-rc.6; the internals it relies on (`migrate` of `drizzle-orm/pg-core`, the migrations table shape) may still
+change before 1.0.
 
 ## Quick start
 
@@ -52,7 +165,7 @@ import { connectWithRetry, type MigrationReport, runMigrations } from '@hoshinot
  */
 export async function migrate(
   connectionString: string,
-  migrationsFolder: string, // the drizzle-kit output: meta/_journal.json + *.sql
+  migrationsFolder: string, // the drizzle-kit output folder (0.x: meta/_journal.json, 1.x: one folder per migration)
   log: (line: string) => void = console.log,
   signal?: AbortSignal, // e.g. aborted on SIGTERM
 ): Promise<MigrationReport> {
@@ -89,8 +202,11 @@ SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 
 ### `runMigrations(client, options)` → `Promise<MigrationReport>`
 
-Order inside: advisory lock (`pg_try_advisory_lock` in a loop, ceiling `lockWaitMs`) → `lock_timeout` → refusal
-on INVALID indexes and skipped migrations → `beforeMigrate` → migrations → INVALID check after applying →
+Order inside: the folder is read as the installed drizzle-orm reads it (a layout of the other line is a refusal
+before any query) → advisory lock (`pg_try_advisory_lock` in a loop, ceiling `lockWaitMs`) → `lock_timeout` →
+refusal on INVALID indexes and on migrations drizzle would skip (0.45) or apply out of order (1.x) → on 1.x, the
+in-place upgrade of a 0.45 migrations table → `beforeMigrate` → the order check again → migrations → INVALID check
+after applying →
 `afterMigrate` → in `finally`: roll back a transaction a hook left, `RESET` the session settings, release the lock
 (each cleanup step is attempted even if the previous one failed, and a cleanup failure never replaces the original
 error). The report: `steps` (`{ tags, kind, durationMs, rows?, batches? }`), `deferred` (contract migrations
@@ -102,13 +218,13 @@ defaults in `MIGRATE_DEFAULTS`):
 | Option | Default | Meaning |
 |---|---|---|
 | `lockKey` | required | advisory lock key, e.g. `'<app>:schema-migrations'`; one per application sharing the database. Empty or with surrounding spaces — refused |
-| `migrationsFolder` | required | drizzle-kit output folder |
+| `migrationsFolder` | required | drizzle-kit output folder: 0.x layout with drizzle-orm 0.45, 1.x layout with drizzle-orm 1.x ([Requirements](#requirements)) |
 | `log` | required | `(line) => void` for progress, waits and warnings |
 | `lockTimeoutMs` | 5 000 | `lock_timeout` of migration statements, set after the lock |
 | `lockWaitMs` | 900 000 (15 min) | ceiling on waiting for the advisory lock; then a refusal naming the holder |
 | `lockPollMs` | 2 000 | lock poll interval (`> 0`, ≤ 2³¹−1) |
 | `lockKeyHash` | `'hashtext'` | `LOCK_KEY_HASH.hashtext` (32 bits) or `.int8` (first 64 bits of md5). Switching changes the lock: switch when no old migrator runs |
-| `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | the drizzle journal. The default journal is shared by every application of the database that did not set its own — and drizzle applies only migrations newer than the journal's last row: give each application its own |
+| `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | the drizzle migrations table. The default one is shared by every application of the database that did not set its own — drizzle 0.45 applies only migrations newer than its last row, and drizzle 1.x refuses to upgrade it while it has rows of another application: give each application its own |
 | `schema` | `public` | schema checked for INVALID indexes (does **not** move the journal) |
 | `invalidIndexSchemas` | — | more schemas to check for INVALID indexes |
 | `beforeMigrate`, `afterMigrate` | — | `(client) => Promise<void>` under the lock, before/after migrations (baseline adoption, catalog checks). A hook that leaves an open or aborted transaction is a refusal |
@@ -120,6 +236,7 @@ defaults in `MIGRATE_DEFAULTS`):
 | `transactionPerMigration` | `false` | one transaction per migration instead of one for all pending (an early `ACCESS EXCLUSIVE` is not held through a late backfill) |
 | `phase` | — | `MIGRATION_PHASE.expand` / `.contract` (below) |
 | `slowMigrationMs` | 60 000 | a step slower than this gets a warning line |
+| `allowOutOfOrder` | `false` | drizzle-orm 1.x only: apply pending migrations older than the last applied one (a branch merged after a newer one) in folder order, with a log line, instead of refusing. No effect on 0.45, where such a migration is always refused |
 
 <!-- example: examples/deploy-options.ts -->
 ```ts
@@ -165,7 +282,8 @@ export const isExpand = (phase: MigrationPhase): boolean => phase === MIGRATION_
 
 ### Migration file headers
 
-Lines starting with `-- pg-migrate:` at the very top of a `.sql` file (`MIGRATION_DIRECTIVE`). An unknown
+Lines starting with `-- pg-migrate:` at the very top of a migration file (`NNNN_name.sql` of drizzle-kit 0.x,
+`migration.sql` of drizzle-kit 1.x; `MIGRATION_DIRECTIVE`). An unknown
 directive or parameter is a refusal naming the file — a typo must not silently run a backfill as one `UPDATE`.
 
 ```sql
@@ -174,7 +292,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS items_status_idx ON items (status)
 ```
 
 Runs outside a transaction, statement by statement (one statement per `--> statement-breakpoint` block), then
-records the migration in the drizzle journal. Every statement must be repeatable (`IF NOT EXISTS`): a failure
+records the migration in the drizzle migrations table with the row drizzle would write. Every statement must be repeatable (`IF NOT EXISTS`): a failure
 leaves the finished statements in place without a journal row, and the next deploy runs the file again. An index
 left INVALID is refused before the next run and is never recorded as applied.
 
@@ -201,7 +319,9 @@ earlier migrations are still pending. Without `phase`, phases are ignored.
 A read-only plan for `deploy --plan`: steps (in a transaction / outside / batched), statements and the lock each
 statement takes (`classifyStatementLock`: `CREATE INDEX` — SHARE, blocks writes; `CONCURRENTLY` — SHARE UPDATE
 EXCLUSIVE; `ALTER TABLE` — ACCESS EXCLUSIVE; unknown — "not classified", never "safe"), deferred contract
-migrations. Reads the journal only, takes no lock.
+migrations and, on drizzle-orm 1.x, `outOfOrder`: pending migrations older than the last applied one, which
+`runMigrations` refuses without `allowOutOfOrder`. Reads the migrations table only (a 0.45 table under 1.x is read
+as its upgrade would name it), takes no lock.
 
 ### `detectSchemaDrift(client, { migrationsFolder, schema?, ignoreTables?, migrationsSchema?, migrationsTable? })`
 
@@ -209,7 +329,8 @@ Compares the live database with the drizzle-kit snapshot (`meta/<idx>_snapshot.j
 migration of the folder: missing/extra tables, columns, indexes and constraints; column type (after normalising
 synonyms), NOT NULL, presence of a DEFAULT, index uniqueness, INVALID indexes. Returns `SchemaDrift[]`
 (`{ kind, object, expected?, actual? }`). Limits: a DEFAULT is compared by presence, not expression; constraints by
-name (the primary key by columns), not by definition; the journal table is ignored.
+name (the primary key by columns), not by definition; the journal table is ignored. drizzle-kit 0.x folders only
+for now: on a 1.x folder a refusal ([why](#requirements)).
 
 <!-- example: examples/plan-and-drift.ts -->
 ```ts
@@ -282,7 +403,8 @@ crashing the process.
 
 ### Building blocks
 
-`refuseInvalidIndexes(client, log, schema?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal)`,
+`refuseInvalidIndexes(client, log, schema?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
+{ allowOutOfOrder? })` (skipped on 0.45, out of order on 1.x),
 `migrationFailure(error, lockTimeoutMs?)` (the readable error: Postgres message, detail, hint, the failed migration
 and step kind, and for 55P03 who holds the lock and whether a retry is safe), `classifyStatementLock(statement)`.
 
@@ -294,7 +416,7 @@ Error messages are in English; match on classes and fields, not on the text.
 |---|---|---|
 | `MigrationStepError` | a step failed (transactional, non-transactional or batched) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
 | `MultiSchemaMigrationError` | one or more schemas of `runMigrationsForSchemas` failed | `reports` |
-| `Error` | lock wait ceiling, INVALID index, skipped migration, invalid header or option, lock not held by this session, hook left a transaction — all before any change where possible | message with the reason and the command to fix it |
+| `Error` | lock wait ceiling, INVALID index, skipped or out-of-order migration, folder layout of the other drizzle line, migrations table rows that cannot be named, invalid header or option, lock not held by this session, hook left a transaction — all before any change where possible | message with the reason and the command to fix it |
 
 Constants (deep-frozen): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_PHASE`,
 `NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `STEP_KIND`, `TIMER_LIMIT`. Types: `MigrateOptions`,
@@ -306,7 +428,8 @@ Constants (deep-frozen): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTI
 Guaranteed:
 
 - at most one migrator per `lockKey` runs migrations at a time, and only while this session holds the lock;
-- nothing is changed when the database has INVALID indexes, a migration would be skipped, or the headers are
+- nothing is changed when the database has INVALID indexes, a migration would be skipped (0.45) or applied out of
+  order (1.x, without `allowOutOfOrder`), the folder does not match the installed drizzle-orm, or the headers are
   invalid;
 - a migration is recorded as applied only after its statements succeeded and no INVALID index was left behind;
 - the lock and session settings are released on every exit path; the original failure is what you get.
@@ -316,37 +439,39 @@ Limits:
 - the runner needs one session: no transaction-mode poolers (PgBouncer, Supavisor, RDS Proxy multiplexing);
 - a running drizzle migration is not cancelled by `signal` — close the connection to make the server roll it back;
 - non-transactional and batched steps are not atomic: write them repeatable;
-- drift detection compares DEFAULT presence (not expressions) and constraints by name;
+- drift detection compares DEFAULT presence (not expressions) and constraints by name, and supports drizzle-kit 0.x
+  folders only for now;
+- drizzle-orm 1.x support is tested against 1.0.0-rc.6, a release candidate;
 - `hashtext` keys are 32-bit: on a database shared by many applications prefer `lockKeyHash: 'int8'`.
-
-## Compatibility
-
-- Node.js ≥ 24.
-- Postgres 15, 16, 17, 18.
-- drizzle-orm `>=0.45.2 <0.46` (journal format of drizzle-kit for that line), pg `^8.18.0`.
 
 ## Failure behavior
 
 Fails closed, before changing anything whenever possible: an unknown header directive, a non-digit parameter, an
-empty lock key, invalid timing options, an INVALID index, a skipped or out-of-order migration, a lock held by another
-session, a hook that left a transaction — each is a refusal with the reason, not a warning. Lock
+empty lock key, invalid timing options, an INVALID index, a skipped or out-of-order migration, a folder layout that
+does not match the installed drizzle-orm (or both layouts, or neither), a migrations table row that matches no
+folder migration, a lock held by another session, a hook that left a transaction — each is a refusal with the
+reason, not a warning. Lock
 classification that does not recognise a statement says "not classified" rather than "safe".
 
 ## Testing & development
 
 ```sh
 pnpm install
-pnpm test        # starts postgres:17 in docker, runs the suite in groups
-pnpm typecheck   # sources and examples/
+pnpm test        # starts postgres:17 in docker, runs the suite in groups: against drizzle-orm 0.45, then 1.x
+pnpm typecheck   # sources against both drizzle lines, and examples/
 pnpm lint
 pnpm build
 ```
 
 `pnpm test` needs Docker (`scripts/with-postgres.sh`; with `PG_TEST_URL` set to a superuser URL no Docker is
 started; `PG_TEST_IMAGE` selects another image). Jest runs through `jest-groups`: groups of at most 300 tests, at
-most two workers, strictly one after another; skipped tests fail the run. Every test uses its own database with
-synthetic drizzle-kit-format migrations; the journal, non-transactional steps, the lock and cleanup are also checked
-under a database owner role without superuser rights.
+most two workers, strictly one after another; skipped tests fail the run. `pnpm test` is two runs: `test:drizzle-0.45`
+(`jest.config.js`, the root drizzle-orm 0.45) and `test:drizzle-1` (`jest.drizzle-1.config.js`, drizzle-orm 1.x
+from the `test-deps/drizzle-1` workspace package, folders in the drizzle-kit 1.x layout). Specs of one line only are
+`*.journal.*.spec.ts` (0.45) and `*.folders.*.spec.ts` (1.x). Every test uses its own database with synthetic
+drizzle-kit-format migrations, and the 1.x run also uses a real drizzle-kit 1.0.0-rc.6 folder
+(`test-fixtures/drizzle-kit-1`); the journal, non-transactional steps, the lock and cleanup are also checked under a
+database owner role without superuser rights.
 
 ## License
 

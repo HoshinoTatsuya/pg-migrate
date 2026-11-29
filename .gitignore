@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 .jest-report.json
+.jest-report.*.json
 *.tsbuildinfo
 .env
 .DS_Store

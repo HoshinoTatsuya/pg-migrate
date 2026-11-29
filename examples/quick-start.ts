@@ -7,7 +7,7 @@ import { connectWithRetry, type MigrationReport, runMigrations } from '@hoshinot
  */
 export async function migrate(
   connectionString: string,
-  migrationsFolder: string, // the drizzle-kit output: meta/_journal.json + *.sql
+  migrationsFolder: string, // the drizzle-kit output folder (0.x: meta/_journal.json, 1.x: one folder per migration)
   log: (line: string) => void = console.log,
   signal?: AbortSignal, // e.g. aborted on SIGTERM
 ): Promise<MigrationReport> {

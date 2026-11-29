@@ -1,12 +1,12 @@
-import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { Client } from 'pg';
 
 import { quoteIdent } from './quote-ident';
-import type { JournalFile } from './types/journal-file.type';
 import type { JournalLocation } from './types/journal-location.type';
+import type { LocalMigration } from './types/local-migration.type';
+import type { MigrationsFolder } from './types/migrations-folder.type';
 
 /**
- * The number of the snapshot to compare the database with: the last migration of the folder APPLIED
+ * The migration whose snapshot to compare the database with: the last migration of the folder APPLIED
  * in the database (by hash in the journal), not the last entry of `_journal.json`. After phase
  * `expand` the contract migrations are not applied yet, and the snapshot of the last entry would describe
  * a schema the database does not have. No journal in the database: the last entry (the check
@@ -16,14 +16,13 @@ import type { JournalLocation } from './types/journal-location.type';
  */
 export async function snapshotEntry(
   client: Client,
-  migrationsFolder: string,
-  journalFile: JournalFile,
+  folder: MigrationsFolder,
   journal: JournalLocation,
-): Promise<number | undefined> {
-  if (journalFile.entries.length === 0) {
+): Promise<LocalMigration | undefined> {
+  const last = folder.migrations.at(-1);
+  if (last === undefined) {
     return undefined;
   }
-  const last = journalFile.entries.length - 1;
   const qualified = `${quoteIdent(journal.schema)}.${quoteIdent(journal.table)}`;
   const exists = await client.query<{ journal: string | null }>('SELECT to_regclass($1) AS journal', [
     qualified,
@@ -34,14 +33,12 @@ export async function snapshotEntry(
   const applied = new Set(
     (await client.query<{ hash: string }>(`SELECT hash FROM ${qualified}`)).rows.map((row) => row.hash),
   );
-  const files = readMigrationFiles({ migrationsFolder });
-  for (let position = files.length - 1; position >= 0; position -= 1) {
-    if (applied.has(files[position]?.hash as string)) {
-      return position;
-    }
+  const found = folder.migrations.findLast((migration) => applied.has(migration.file.hash));
+  if (found !== undefined) {
+    return found;
   }
   throw new Error(
-    `detectSchemaDrift: the journal ${qualified} has none of the folder migrations (${migrationsFolder}); there is nothing ` +
+    `detectSchemaDrift: the journal ${qualified} has none of the folder migrations (${folder.path}); there is nothing ` +
       'to compare the database with (the migrations of this folder were never applied, or it is a different journal: migrationsSchema/migrationsTable)',
   );
 }

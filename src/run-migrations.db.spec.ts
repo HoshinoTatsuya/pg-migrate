@@ -544,20 +544,6 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
         )
       ).rows.map((row) => row.tablename);
 
-    it('a timestamp older than the applied one and absent from the journal: refusal before changes, the lock released', async () => {
-      folder = writeMigrations([A, C]);
-      const client = await connect();
-      await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
-      removeFolder(folder);
-      // The branch with B was merged after C: B's timestamp is older than the last applied one (C).
-      folder = writeMigrations([A, B, C]);
-      await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        /0001_b \(when 1700000001000\).*would skip/,
-      );
-      expect(await tables(client)).toEqual(['a', 'c']);
-      expect(await advisoryLocks(client)).toBe(0);
-    });
-
     it('the same migration with a timestamp newer than the applied one is applied', async () => {
       folder = writeMigrations([A, C]);
       const client = await connect();
@@ -576,18 +562,6 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
       folder = writeMigrations([{ ...A, statements: ['CREATE TABLE a (id integer) -- edited the text'] }, C]);
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
       expect(lines.some((line) => line.includes('edited') && line.includes('0000_a'))).toBe(true);
-    });
-
-    it('the journal in its own schema and table: the skip is visible there too', async () => {
-      const journal = { migrationsSchema: 'svc_meta', migrationsTable: 'applied' };
-      folder = writeMigrations([A, C]);
-      const client = await connect();
-      await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log, ...journal });
-      removeFolder(folder);
-      folder = writeMigrations([A, B, C]);
-      await expect(
-        runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log, ...journal }),
-      ).rejects.toThrow(/0001_b.*"svc_meta"\."applied"/);
     });
 
     it('the first run on an empty database: no refusal, no journal yet', async () => {

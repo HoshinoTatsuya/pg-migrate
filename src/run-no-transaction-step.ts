@@ -106,5 +106,5 @@ export async function runNoTransactionStep(
   if (outcome !== undefined) {
     throw outcome;
   }
-  await recordInJournal(client, context.journal, migration.file);
+  await recordInJournal(client, context.journal, migration.file, context.line);
 }

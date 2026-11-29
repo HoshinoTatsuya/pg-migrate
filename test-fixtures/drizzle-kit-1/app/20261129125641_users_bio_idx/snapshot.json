@@ -1,0 +1,56 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "a92ab377-e3ba-4fa0-b3c4-b870062ea0c1",
+  "prevIds": [
+    "a433d8ff-8477-46ec-b478-1055f7e39af0"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "users",
+        "users_bio_idx"
+      ],
+      "writes": [
+        "s|idx|public.users_bio_idx",
+        "n|idx|public.users_bio_idx",
+        "e|idx|public.users_bio_idx",
+        "n|rel|public.users_bio_idx"
+      ],
+      "reads": [
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.users.bio"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "users",
+        "name": "users_bio_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "bio",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    }
+  ]
+}

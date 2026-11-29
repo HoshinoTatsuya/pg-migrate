@@ -1,17 +1,15 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import type { Client } from 'pg';
 
+import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { constraintDrift } from './constraint-drift';
 import { expectedConstraints } from './expected-constraints';
 import { normalizeColumnType } from './normalize-column-type';
 import { postgresIdentifier } from './postgres-identifier';
-import { readJournalFile } from './read-journal-file';
+import { readMigrationsFolder } from './read-migrations-folder';
+import { readSnapshot } from './read-snapshot';
 import { snapshotEntry } from './snapshot-entry';
 import type { DriftOptions } from './types/drift-options.type';
-import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 import type { SchemaDrift } from './types/schema-drift.type';
 
 /**
@@ -27,6 +25,13 @@ import type { SchemaDrift } from './types/schema-drift.type';
  * Snapshot tables without a schema go to `options.schema` (default `public`): that is how
  * a tenant schema migrated by `runMigrationsForSchemas` is checked.
  *
+ * drizzle-kit 0.x folders only, for now. drizzle-kit 1.x writes a full snapshot only for the first
+ * migration; every later `snapshot.json` is a list of deltas against its parent (creates, drops, alters
+ * and renames that cascade to dependent entities, with several parents after a merge), so the schema of
+ * a migration exists only as drizzle-kit's own reconstruction of the whole chain. Comparing against
+ * anything less would report drift that is not there or miss drift that is, so on a 1.x folder the check
+ * refuses before any query, saying so.
+ *
  * Limits: DEFAULT is compared by presence, not by expression (`now()` in the snapshot and
  * `now()` / `CURRENT_TIMESTAMP` in the catalog are the same); the type after
  * synonym normalization (`varchar` → `character varying`, serial → integer);
@@ -35,21 +40,21 @@ import type { SchemaDrift } from './types/schema-drift.type';
  * they are checked as constraints.
  */
 export async function detectSchemaDrift(client: Client, options: DriftOptions): Promise<SchemaDrift[]> {
-  const journalFile = readJournalFile(options.migrationsFolder);
+  const folder = readMigrationsFolder(options.migrationsFolder);
+  if (folder.line === DRIZZLE_LINE.v1) {
+    throw new Error(
+      `detectSchemaDrift: ${options.migrationsFolder} is a drizzle-kit 1.x folder, and the drift check supports only ` +
+        'drizzle-kit 0.x folders for now: a 1.x snapshot.json after the first migration holds only the changes against ' +
+        'its parent, not the schema, and comparing against a partial schema would report drift wrongly',
+    );
+  }
   const journalSchema = options.migrationsSchema ?? MIGRATE_DEFAULTS.JOURNAL_SCHEMA;
   const journalTable = options.migrationsTable ?? MIGRATE_DEFAULTS.JOURNAL_TABLE;
-  const position = await snapshotEntry(client, options.migrationsFolder, journalFile, {
-    schema: journalSchema,
-    table: journalTable,
-  });
-  if (position === undefined) {
+  const migration = await snapshotEntry(client, folder, { schema: journalSchema, table: journalTable });
+  if (migration === undefined) {
     return [];
   }
-  const entry = journalFile.entries[position];
-  const index = String(entry?.idx ?? position).padStart(4, '0');
-  const snapshot = JSON.parse(
-    readFileSync(join(options.migrationsFolder, 'meta', `${index}_snapshot.json`), 'utf8'),
-  ) as DrizzleSnapshot;
+  const snapshot = readSnapshot(folder, migration);
   const defaultSchema = options.schema ?? MIGRATE_DEFAULTS.SCHEMA;
   const ignored = new Set([...(options.ignoreTables ?? []), `${journalSchema}.${journalTable}`]);
   const expected = Object.values(snapshot.tables).map((table) => ({
