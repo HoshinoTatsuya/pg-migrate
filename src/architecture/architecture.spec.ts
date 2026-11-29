@@ -24,3 +24,5 @@ rules.noEmptyDirectories(ARCH, { minVisited: 3 });
 
 // tsconfig.examples.json — README examples (examples/*.ts) and their execution against a database (src/examples.db.spec.ts).
 rules.typeCheckNotSuppressed(ARCH, { tsconfigs: { 'tsconfig.json': 18, 'tsconfig.examples.json': 4 } });
+
+rules.noForbiddenScripts(ARCH, { scripts: ['Cyrillic'], allowFiles: ['README.ru.md'], minFiles: 130 });
