@@ -2,9 +2,9 @@ import { statementLock } from '../statement-lock';
 import type { StatementLock } from '../types/statement-lock.type';
 
 /**
- * Какую блокировку берёт оператор — по началу текста (без комментариев).
- * Порядок важен: первое совпадение. Это подсказка ревью деплоя, а не разбор
- * SQL: незнакомое — «не классифицировано», а не «безопасно».
+ * Which lock a statement takes, by the start of its text (without comments).
+ * Order matters: the first match wins. This is a deploy review hint, not an SQL
+ * parser: anything unknown is "not classified", not "safe".
  */
 export const STATEMENT_LOCK_RULES: ReadonlyArray<readonly [RegExp, StatementLock]> = Object.freeze([
   [
@@ -13,33 +13,38 @@ export const STATEMENT_LOCK_RULES: ReadonlyArray<readonly [RegExp, StatementLock
       'SHARE UPDATE EXCLUSIVE',
       false,
       false,
-      'строит индекс без остановки записи; вне транзакции',
+      'builds the index without stopping writes; outside a transaction',
     ),
   ],
   [
     /^CREATE\s+(UNIQUE\s+)?INDEX\b/i,
-    statementLock('SHARE', true, false, 'запись в таблицу стоит всё время построения индекса'),
+    statementLock('SHARE', true, false, 'writes to the table stop for the whole index build'),
   ],
   [
     /^REINDEX\b.*\bCONCURRENTLY\b/is,
-    statementLock('SHARE UPDATE EXCLUSIVE', false, false, 'пересборка без остановки записи; вне транзакции'),
+    statementLock(
+      'SHARE UPDATE EXCLUSIVE',
+      false,
+      false,
+      'rebuild without stopping writes; outside a transaction',
+    ),
   ],
-  [/^REINDEX\b/i, statementLock('SHARE', true, true, 'запись стоит, чтение по индексу ждёт')],
+  [/^REINDEX\b/i, statementLock('SHARE', true, true, 'writes stop, reads through the index wait')],
   [
     /^DROP\s+INDEX\s+CONCURRENTLY\b/i,
-    statementLock('SHARE UPDATE EXCLUSIVE', false, false, 'вне транзакции'),
+    statementLock('SHARE UPDATE EXCLUSIVE', false, false, 'outside a transaction'),
   ],
   [
     /^DROP\s+INDEX\b/i,
-    statementLock('ACCESS EXCLUSIVE', true, true, 'коротко, но ждёт всех читателей таблицы'),
+    statementLock('ACCESS EXCLUSIVE', true, true, 'short, but waits for all readers of the table'),
   ],
   [
     /^ALTER\s+TABLE\b.*\bVALIDATE\s+CONSTRAINT\b/is,
-    statementLock('SHARE UPDATE EXCLUSIVE', false, false, 'проверка строк без остановки записи'),
+    statementLock('SHARE UPDATE EXCLUSIVE', false, false, 'checks rows without stopping writes'),
   ],
   [
     /^ALTER\s+TABLE\b.*\bNOT\s+VALID\b/is,
-    statementLock('ACCESS EXCLUSIVE', true, true, 'коротко: строки не проверяются'),
+    statementLock('ACCESS EXCLUSIVE', true, true, 'short: rows are not checked'),
   ],
   [
     /^ALTER\s+TABLE\b.*\b(FOREIGN\s+KEY|REFERENCES)\b/is,
@@ -47,16 +52,16 @@ export const STATEMENT_LOCK_RULES: ReadonlyArray<readonly [RegExp, StatementLock
       'SHARE ROW EXCLUSIVE',
       true,
       false,
-      'обе таблицы: запись стоит, пока проверяются все строки; NOT VALID + VALIDATE — без остановки',
+      'both tables: writes stop while all rows are checked; NOT VALID + VALIDATE does not stop them',
     ),
   ],
   [
     /^ALTER\s+TABLE\b.*\bSET\s+NOT\s+NULL\b/is,
-    statementLock('ACCESS EXCLUSIVE', true, true, 'держится, пока проверяются все строки'),
+    statementLock('ACCESS EXCLUSIVE', true, true, 'held while all rows are checked'),
   ],
   [
     /^ALTER\s+TABLE\b.*\bALTER\s+(COLUMN\s+)?\S+\s+(SET\s+DATA\s+)?TYPE\b/is,
-    statementLock('ACCESS EXCLUSIVE', true, true, 'смена типа обычно переписывает таблицу целиком'),
+    statementLock('ACCESS EXCLUSIVE', true, true, 'a type change usually rewrites the whole table'),
   ],
   [
     /^ALTER\s+TABLE\b/i,
@@ -64,22 +69,22 @@ export const STATEMENT_LOCK_RULES: ReadonlyArray<readonly [RegExp, StatementLock
       'ACCESS EXCLUSIVE',
       true,
       true,
-      'коротко для метаданных; любое ожидание держит очередь запросов за собой',
+      'short for metadata; any wait holds the query queue behind it',
     ),
   ],
-  [/^(DROP\s+TABLE|TRUNCATE)\b/i, statementLock('ACCESS EXCLUSIVE', true, true, 'таблица недоступна')],
+  [/^(DROP\s+TABLE|TRUNCATE)\b/i, statementLock('ACCESS EXCLUSIVE', true, true, 'the table is unavailable')],
   [
     /^(UPDATE|DELETE|MERGE)\b/i,
     statementLock(
       'ROW EXCLUSIVE',
       false,
       false,
-      'блокировки строк держатся до конца транзакции — бэкфилл порциями (batched)',
+      'row locks are held until the end of the transaction: backfill in batches (batched)',
     ),
   ],
-  [/^INSERT\b/i, statementLock('ROW EXCLUSIVE', false, false, 'обычная запись')],
+  [/^INSERT\b/i, statementLock('ROW EXCLUSIVE', false, false, 'an ordinary write')],
   [
     /^CREATE\s+(TABLE|SCHEMA|TYPE|SEQUENCE|EXTENSION|(OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE|VIEW))\b/i,
-    statementLock('—', false, false, 'новый объект: существующие таблицы не блокируются'),
+    statementLock('—', false, false, 'a new object: existing tables are not locked'),
   ],
 ]);

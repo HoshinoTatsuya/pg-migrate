@@ -2,10 +2,10 @@ import type { InvalidIndex } from './types/invalid-index.type';
 import type { StepKind } from './types/step-kind.type';
 
 /**
- * Отказ шага применения: какие миграции, каким способом (в транзакции, вне её,
- * порциями) и какие INVALID-индексы шаг оставил. Исходный отказ — в `cause`.
- * По виду шага отличается правда о сделанном: транзакция откачена целиком,
- * шаг вне транзакции — нет.
+ * An apply step failure: which migrations, in which way (in a transaction, outside one,
+ * in batches) and which INVALID indexes the step left. The original failure is in `cause`.
+ * The truth about what was done differs by step kind: the transaction is rolled back entirely,
+ * a step outside a transaction is not.
  */
 export class MigrationStepError extends Error {
   public override readonly name = 'MigrationStepError';
@@ -17,7 +17,7 @@ export class MigrationStepError extends Error {
     public readonly leftInvalidIndexes: readonly InvalidIndex[] = [],
   ) {
     super(
-      `миграция ${tags.join(', ')} (${kind}): ${cause instanceof Error ? cause.message : String(cause)}`,
+      `migration ${tags.join(', ')} (${kind}): ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
   }

@@ -1,9 +1,9 @@
 /**
- * Написание типа в снимке drizzle-kit → как его печатает `format_type`
- * Postgres. serial — integer с DEFAULT nextval: в снимке это тип, в базе — нет.
- * Синоним заменяется и у массива (`int[]` → `integer[]`), точность у типа с
- * зоной встаёт до неё (`timestamptz(3)` → `timestamp(3) with time zone`), а
- * `char` без длины — `character(1)`, как его создаёт Postgres.
+ * How a type is written in a drizzle-kit snapshot → how Postgres `format_type`
+ * prints it. serial is integer with DEFAULT nextval: in the snapshot it is a type, in the database it is not.
+ * A synonym is replaced in an array too (`int[]` → `integer[]`), the precision of a type with
+ * a time zone goes before the zone (`timestamptz(3)` → `timestamp(3) with time zone`), and
+ * `char` without a length is `character(1)`, as Postgres creates it.
  */
 export const TYPE_ALIASES: ReadonlyArray<readonly [RegExp, string]> = Object.freeze([
   [/^varchar\b/, 'character varying'],

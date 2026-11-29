@@ -1,10 +1,10 @@
 import { POSTGRES_LIMIT } from './constants/postgres-limit.constant';
 
 /**
- * Имя так, как его сохранит Postgres: длиннее 63 байт обрезается по границе
- * символа (имя индекса или ограничения из снимка drizzle-kit бывает длиннее —
- * в каталоге оно уже обрезано, и сравнение полных имён давало бы ложное
- * «нет такого» и «лишний» на одном объекте).
+ * A name as Postgres will store it: longer than 63 bytes is truncated on a
+ * character boundary (an index or constraint name from a drizzle-kit snapshot can be longer;
+ * in the catalog it is already truncated, and comparing full names would give a false
+ * "no such object" and "extra object" for the same object).
  */
 export function postgresIdentifier(name: string): string {
   if (Buffer.byteLength(name, 'utf8') <= POSTGRES_LIMIT.MAX_IDENTIFIER_BYTES) {

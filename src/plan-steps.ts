@@ -5,20 +5,20 @@ import type { MigrationStep } from './types/migration-step.type';
 import type { PendingMigration } from './types/pending-migration.type';
 
 /**
- * Ожидающие миграции — шагами применения.
+ * Pending migrations as apply steps.
  *
- *  - Без пометок и без `transactionPerMigration` — ОДИН шаг транзакцией drizzle,
- *    как `migrate` drizzle (все ожидающие — одной транзакцией).
- *  - Иначе транзакционные подряд — один шаг (или по шагу на миграцию с
- *    `transactionPerMigration`), помеченная — свой шаг.
+ *  - Without marks and without `transactionPerMigration`: ONE step in a drizzle transaction,
+ *    like drizzle's `migrate` (all pending ones in one transaction).
+ *  - Otherwise consecutive transactional ones are one step (or one step per migration with
+ *    `transactionPerMigration`), a marked one is its own step.
  *
- * Шаги режут журнал, и drizzle внутри шага применяет только миграции новее
- * последней записи журнала: миграция с меткой `when` не новее предыдущей была
- * бы пропущена молча. Поэтому при нарезке неупорядоченные метки — отказ.
+ * Steps slice the journal, and drizzle inside a step applies only migrations newer than
+ * the last journal entry: a migration whose `when` timestamp is not newer than the previous one would be
+ * skipped silently. So unordered timestamps are a refusal when slicing.
  *
- * Фаза `expand` останавливается перед первой ожидающей contract-миграцией
- * (она и всё после неё — `deferred`). Фаза `contract` отказывает, если перед
- * ожидающей contract-миграцией стоят неприменённые: их не было при выкатке кода.
+ * Phase `expand` stops before the first pending contract migration
+ * (it and everything after it are `deferred`). Phase `contract` refuses if
+ * unapplied migrations stand before a pending contract migration: they did not exist when the code was rolled out.
  */
 export function planSteps(
   pending: readonly PendingMigration[],
@@ -36,8 +36,8 @@ export function planSteps(
   if (options.phase === MIGRATION_PHASE.contract && firstContract > 0) {
     const before = pending.slice(0, firstContract).map((migration) => migration.tag);
     throw new Error(
-      `фаза contract: перед contract-миграцией ${pending[firstContract]?.tag} не применены ${before.join(', ')} — ` +
-        'код новой версии выкатывался без них. Сначала фаза expand (до выкатки кода), потом contract (после)',
+      `phase contract: before contract migration ${pending[firstContract]?.tag}, ${before.join(', ')} are not applied — ` +
+        'the new code version was rolled out without them. First phase expand (before rolling out the code), then contract (after)',
     );
   }
   const split =
@@ -58,9 +58,9 @@ export function planSteps(
       current.file.folderMillis <= previous.file.folderMillis
     ) {
       throw new Error(
-        `метки миграций не по порядку: ${current.tag} (when ${current.file.folderMillis}) не новее ` +
-          `${previous.tag} (when ${previous.file.folderMillis}). Миграции применяются шагами, и drizzle ` +
-          'пропустил бы её молча. Дайте ей метку новее предыдущей (поле when в meta/_journal.json)',
+        `migration timestamps out of order: ${current.tag} (when ${current.file.folderMillis}) is not newer than ` +
+          `${previous.tag} (when ${previous.file.folderMillis}). Migrations are applied in steps, and drizzle ` +
+          'would skip it silently. Give it a timestamp newer than the previous one (the when field in meta/_journal.json)',
       );
     }
   }

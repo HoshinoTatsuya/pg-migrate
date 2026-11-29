@@ -1,7 +1,7 @@
 import { valueText } from './value-text';
 /**
- * Отказ после разрыва сессии — с причиной разрыва: «not queryable» следующего
- * запроса ничего не объясняет. Уже дополненный отказ не дополняется второй раз.
+ * A failure after a session disconnect carries the disconnect reason: "not queryable" of the next
+ * query explains nothing. An already extended failure is not extended a second time.
  */
 export function withLostConnection(error: unknown, lost: Error | undefined): unknown {
   if (lost === undefined || (error as { lostConnection?: unknown } | null)?.lostConnection === lost) {
@@ -9,7 +9,7 @@ export function withLostConnection(error: unknown, lost: Error | undefined): unk
   }
   const text = error instanceof Error ? error.message : valueText(error);
   return Object.assign(
-    new Error(`${text}\nсоединение мигратора разорвано сервером: ${lost.message}`, { cause: error }),
+    new Error(`${text}\nmigrator connection closed by the server: ${lost.message}`, { cause: error }),
     { lostConnection: lost },
   );
 }

@@ -4,9 +4,9 @@ import { POSTGRES_ERROR_CODE } from './constants/postgres-error-code.constant';
 import { SESSION_TRANSACTION, type SessionTransaction } from './constants/session-transaction.constant';
 
 /**
- * Состояние транзакции сессии: прерванная отвечает 25P02 на любой запрос, в
- * открытой время начала транзакции отличается от времени оператора. Отказ
- * другого рода (обрыв) — `unknown` и ошибка уборки.
+ * State of the session transaction: an aborted one answers 25P02 to any query; in
+ * an open one the transaction start time differs from the statement time. A failure
+ * of another kind (disconnect) is `unknown` and a cleanup error.
  */
 export async function sessionTransaction(client: Client, failures: unknown[]): Promise<SessionTransaction> {
   try {

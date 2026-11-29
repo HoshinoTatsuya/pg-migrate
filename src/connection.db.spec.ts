@@ -15,14 +15,14 @@ const describeDb = adminUrl ? describe : describe.skip;
 
 const BASE = 1_700_000_000_000;
 
-describeDb('соединение мигратора [нужен PG_TEST_URL]', () => {
+describeDb('migrator connection [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
 
-  it('сервер разорвал сессию мигратора, пока хук ждёт, — отказ с причиной разрыва, процесс жив', async () => {
+  it('the server closed the migrator session while the hook waits: refusal with the cause, the process survives', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE t (x integer)'] },
     ]);
-    // Клиент БЕЗ своего обработчика 'error': так его передаёт точка входа деплоя.
+    // A client WITHOUT its own 'error' handler: that is how the deploy entry point passes it.
     const client = new Client({ connectionString: state.url });
     await client.connect();
     const admin = await connect();
@@ -34,15 +34,15 @@ describeDb('соединение мигратора [нужен PG_TEST_URL]', (
         beforeMigrate: async (session) => {
           const { rows } = await session.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
           await admin.query('SELECT pg_terminate_backend($1)', [rows[0]?.pid]);
-          // Разрыв приходит, пока активного запроса нет.
+          // The disconnect arrives while there is no active query.
           await new Promise((resolve) => setTimeout(resolve, 300));
         },
       }).catch((error: unknown) => error as Error);
       expect((failure as Error).message).toContain(
-        'соединение мигратора разорвано сервером: terminating connection due to administrator command',
+        'migrator connection closed by the server: terminating connection due to administrator command',
       );
       expect(state.lines).toContain(
-        'соединение мигратора разорвано: terminating connection due to administrator command',
+        'migrator connection closed: terminating connection due to administrator command',
       );
       expect(client.listenerCount('error')).toBe(0);
     } finally {
@@ -50,7 +50,7 @@ describeDb('соединение мигратора [нужен PG_TEST_URL]', (
     }
   });
 
-  it('connectWithRetry: у клиента есть обработчик error — разрыв сессии строкой в лог, не падением процесса', async () => {
+  it('connectWithRetry: the client has an error handler — a session disconnect is a log line, not a process crash', async () => {
     const lines: string[] = [];
     const client = await connectWithRetry({ connectionString: state.url }, 5_000, 100, (line) =>
       lines.push(line),
@@ -59,14 +59,14 @@ describeDb('соединение мигратора [нужен PG_TEST_URL]', (
     try {
       const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       await admin.query('SELECT pg_terminate_backend($1)', [rows[0]?.pid]);
-      await waitUntil('строка о разрыве', async () => lines.some((line) => line.includes('разорвано')));
-      expect(lines.filter((line) => line.startsWith('соединение с базой разорвано: '))).not.toHaveLength(0);
+      await waitUntil('the disconnect line', async () => lines.some((line) => line.includes('closed')));
+      expect(lines.filter((line) => line.startsWith('database connection closed: '))).not.toHaveLength(0);
     } finally {
       await client.end().catch(() => undefined);
     }
   });
 
-  it('под ролью без суперправ (владелец базы): журнал, CIC вне транзакции, лок и уборка', async () => {
+  it('under a role without superuser rights (database owner): journal, CIC outside a transaction, lock and cleanup', async () => {
     const role = `mig_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
     const admin = await connect(adminUrl);
     await admin.query(`CREATE ROLE ${role} LOGIN PASSWORD 'mig' NOSUPERUSER NOCREATEDB NOCREATEROLE`);
@@ -75,7 +75,7 @@ describeDb('соединение мигратора [нужен PG_TEST_URL]', (
     const url = new URL(state.url);
     url.username = role;
     url.password = 'mig';
-    // Схема public на 15+ не даёт CREATE всем — владелец базы получает её явно, как в установке.
+    // On 15+ the public schema does not grant CREATE to everyone: the database owner gets it explicitly, as in an installation.
     const owner = await connect();
     await owner.query(`ALTER SCHEMA public OWNER TO ${role}`);
     state.folder = writeMigrations([
@@ -119,12 +119,12 @@ describeDb('соединение мигратора [нужен PG_TEST_URL]', (
   });
 });
 
-describe('connectWithRetry: нижний порог попытки', () => {
+describe('connectWithRetry: attempt floor', () => {
   let server: Server;
   let port = 0;
   const sockets: Socket[] = [];
   beforeAll(async () => {
-    // Принимает и сразу закрывает: быстрый отказ со своей причиной.
+    // Accepts and closes at once: a fast refusal with its own cause.
     server = createServer((socket) => {
       sockets.push(socket);
       socket.destroy();
@@ -136,14 +136,14 @@ describe('connectWithRetry: нижний порог попытки', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it('остаток после паузы меньше порога — новой попытки нет, причина — настоящая, а не таймаут огрызка', async () => {
+  it('what is left after the pause is below the floor: no new attempt, the cause is the real one, not a stub timeout', async () => {
     const lines: string[] = [];
     const failure = await connectWithRetry({ host: '127.0.0.1', port }, 1_500, 1_000, (line) =>
       lines.push(line),
     ).catch((error: unknown) => error as Error);
-    // Прежде: попытка 2 с потолком ~500 мс, а при остатке в 1 мс — таймаут вместо причины.
+    // Before: attempt 2 with a ceiling of ~500 ms, and with 1 ms left, a timeout instead of the cause.
     expect((failure as Error).message).toMatch(
-      /^База недоступна за 1500 мс \(1 попыток\), последняя причина: /,
+      /^Database unreachable within 1500 ms \(1 attempts\), last reason: /,
     );
     expect((failure as Error).message).not.toContain('timeout');
     expect(lines).toEqual([]);

@@ -6,18 +6,18 @@ import { TIMER_LIMIT } from './constants/timer-limit.constant';
 import { valueText } from './value-text';
 
 /**
- * Соединение с повторами до дедлайна. Мигратор стартует рядом с базой
- * (`depends_on: service_started` готовности не ждёт), и первые секунды после
- * перезагрузки хоста база отвечает отказом. Каждая попытка — строкой в лог;
- * дедлайн — отказ с числом попыток и последней причиной.
+ * Connection with retries until a deadline. The migrator starts next to the database
+ * (`depends_on: service_started` does not wait for readiness), and in the first seconds after
+ * a host reboot the database refuses. Every attempt is a log line;
+ * the deadline is a refusal with the number of attempts and the last reason.
  *
- * Новая попытка — только если до дедлайна остаётся хотя бы
- * `MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS` (или свой потолок вызывающего,
- * если он меньше): попытка с потолком в единицы мс не успевает ничего и
- * подменяет настоящую причину отказа таймаутом.
+ * A new attempt is made only if at least
+ * `MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS` is left until the deadline (or the caller's own ceiling,
+ * if it is smaller): an attempt with a ceiling of a few ms achieves nothing and
+ * replaces the real failure cause with a timeout.
  *
- * У возвращённого клиента стоит обработчик `'error'` (строка в лог): разрыв
- * сессии сервером без активного запроса без слушателя роняет процесс.
+ * The returned client has an `'error'` handler (a log line): without a listener, the server
+ * closing the session while no query is active crashes the process.
  */
 export async function connectWithRetry(
   config: ClientConfig,
@@ -26,25 +26,25 @@ export async function connectWithRetry(
   log: (line: string) => void,
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<Client> {
-  // NaN в дедлайне или интервале делает сравнение с дедлайном ложным всегда:
-  // повторы шли бы вечно. Дедлайн больше потолка таймера стал бы потолком
-  // попытки, а его setTimeout превращает в 1 мс — ни одна попытка не успела бы.
+  // NaN in the deadline or the interval makes the comparison with the deadline always false:
+  // retries would go on forever. A deadline above the timer ceiling would become the ceiling
+  // of an attempt, and setTimeout turns it into 1 ms: no attempt would make it.
   if (!Number.isFinite(deadlineMs) || deadlineMs <= 0 || deadlineMs > TIMER_LIMIT.MAX_DELAY_MS) {
     throw new Error(
-      `connectWithRetry: deadlineMs — число больше нуля и не больше ${TIMER_LIMIT.MAX_DELAY_MS}, получено ${deadlineMs}`,
+      `connectWithRetry: deadlineMs must be a number greater than zero and at most ${TIMER_LIMIT.MAX_DELAY_MS}, got ${deadlineMs}`,
     );
   }
   if (!Number.isFinite(intervalMs) || intervalMs < 0) {
-    throw new Error(`connectWithRetry: intervalMs — неотрицательное число, получено ${intervalMs}`);
+    throw new Error(`connectWithRetry: intervalMs must be a non-negative number, got ${intervalMs}`);
   }
   const startedAt = Date.now();
   let attempt = 0;
   for (;;) {
     options.signal?.throwIfAborted();
     attempt += 1;
-    // Попытка не дольше остатка до дедлайна: без потолка соединения хост,
-    // молча роняющий пакеты (security group, чёрная дыра маршрута), держал
-    // бы ОДНУ попытку до таймаута TCP ОС — минуты поверх дедлайна.
+    // An attempt is no longer than what is left until the deadline: without a connection ceiling, a host
+    // that silently drops packets (security group, route black hole) would hold
+    // ONE attempt until the OS TCP timeout: minutes on top of the deadline.
     const remaining = Math.max(1, deadlineMs - (Date.now() - startedAt));
     const ownCeiling = config.connectionTimeoutMillis;
     const client = new Client({
@@ -52,8 +52,8 @@ export async function connectWithRetry(
       connectionTimeoutMillis:
         ownCeiling !== undefined && ownCeiling > 0 ? Math.min(ownCeiling, remaining) : remaining,
     });
-    // Отмена прерывает и саму попытку: без этого она ждала бы потолка соединения
-    // (до всего дедлайна), а не уходила сразу.
+    // Cancellation also interrupts the attempt itself: without it, the attempt would wait for the connection
+    // ceiling (up to the whole deadline) instead of leaving at once.
     const onAbort = (): void => {
       (
         client as unknown as { connection?: { stream?: { destroy?: () => void } } }
@@ -62,7 +62,7 @@ export async function connectWithRetry(
     options.signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await client.connect();
-      client.on('error', (error: Error) => log(`соединение с базой разорвано: ${error.message}`));
+      client.on('error', (error: Error) => log(`database connection closed: ${error.message}`));
       return client;
     } catch (error) {
       await client.end().catch(() => undefined);
@@ -72,13 +72,13 @@ export async function connectWithRetry(
         ownCeiling !== undefined && ownCeiling > 0
           ? Math.min(ownCeiling, MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS)
           : MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS;
-      // Остаток после паузы меньше порога — следующая попытка ничего не успела бы.
+      // What is left after the pause is below the threshold: the next attempt would achieve nothing.
       if (deadlineMs - (Date.now() - startedAt + intervalMs) < Math.min(floor, deadlineMs)) {
         throw new Error(
-          `База недоступна за ${deadlineMs} мс (${attempt} попыток), последняя причина: ${reason}`,
+          `Database unreachable within ${deadlineMs} ms (${attempt} attempts), last reason: ${reason}`,
         );
       }
-      log(`база ещё не отвечает (попытка ${attempt}): ${reason}`);
+      log(`database not answering yet (attempt ${attempt}): ${reason}`);
       await abortableDelay(intervalMs, options.signal);
     } finally {
       options.signal?.removeEventListener('abort', onAbort);

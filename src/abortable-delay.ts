@@ -1,4 +1,4 @@
-/** Пауза, которую прерывает отмена: ждущий лок мигратор уходит сразу, а не по потолку. */
+/** A pause that cancellation interrupts: a migrator waiting for the lock leaves at once, not at the ceiling. */
 export function abortableDelay(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {

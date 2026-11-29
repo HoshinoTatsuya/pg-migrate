@@ -7,20 +7,20 @@ import type { Client } from 'pg';
 import { quoteIdent } from './quote-ident';
 
 /**
- * Отказ деплоя на миграции, которую drizzle молча пропустит, — ДО любых изменений.
+ * Refuses the deploy on a migration drizzle would silently skip, BEFORE any change.
  *
- * drizzle применяет миграцию, только если её метка (`when` в
- * `meta/_journal.json`) новее ПОСЛЕДНЕЙ записи журнала в базе. Миграция из
- * ветки, влитой после более новой, получает метку старше применённой: drizzle
- * её не применит ни сейчас, ни потом, и ничего не скажет. Схема базы
- * расходится с кодом молча — до первого запроса к колонке, которой нет.
+ * drizzle applies a migration only if its timestamp (`when` in
+ * `meta/_journal.json`) is newer than the LAST journal entry in the database. A migration from
+ * a branch merged after a newer one gets a timestamp older than the applied one: drizzle
+ * will not apply it now or later, and will say nothing. The database schema
+ * drifts from the code silently, until the first query to a column that does not exist.
  *
- * Пропущенная — та, у которой метка не новее последней записи журнала, а в
- * журнале нет ни её хэша, ни её метки. Если метка в журнале есть, а хэш другой,
- * — применённую миграцию отредактировали: drizzle её тоже не тронет, но схема
- * совпадает с прежним текстом, поэтому это строка в логе, а не отказ. Но если
- * эту метку в журнале объясняет ДРУГОЙ файл каталога (его хэш применён), то это
- * вторая миграция с той же меткой — пропущенная, отказ.
+ * A skipped one is a migration whose timestamp is not newer than the last journal entry, while the
+ * journal has neither its hash nor its timestamp. If the timestamp is in the journal but the hash differs,
+ * an applied migration was edited: drizzle will not touch it either, but the schema
+ * matches the previous text, so that is a log line, not a refusal. But if
+ * this timestamp in the journal is explained by ANOTHER folder file (its hash is applied), then this is
+ * a second migration with the same timestamp: skipped, a refusal.
  */
 export async function refuseSkippedMigrations(
   client: Client,
@@ -33,7 +33,7 @@ export async function refuseSkippedMigrations(
     qualified,
   ]);
   if (exists.rows[0]?.journal === null || exists.rows[0]?.journal === undefined) {
-    // Журнала ещё нет: drizzle применит всё по порядку.
+    // No journal yet: drizzle applies everything in order.
     return;
   }
   const applied = (
@@ -52,9 +52,9 @@ export async function refuseSkippedMigrations(
     .map((file, idx) => ({ ...file, tag: tags[idx] ?? `#${idx}` }))
     .filter((file) => file.folderMillis <= last && !appliedHashes.has(file.hash));
 
-  // Метка применённой записи «занята» другим файлом каталога, чей хэш применён, —
-  // этот файл не правка применённой миграции, а другая миграция с той же меткой:
-  // drizzle пропустит её так же молча.
+  // The timestamp of an applied entry is "taken" by another folder file whose hash is applied:
+  // this file is not an edit of an applied migration but another migration with the same timestamp,
+  // and drizzle would skip it just as silently.
   const appliedHere = new Set(
     files.filter((file) => appliedHashes.has(file.hash)).map((file) => file.folderMillis),
   );
@@ -63,22 +63,22 @@ export async function refuseSkippedMigrations(
   );
   if (edited.length > 0) {
     log(
-      `применённые миграции отредактированы после применения: ${edited.map((file) => file.tag).join(', ')} — ` +
-        'drizzle их не повторит, база соответствует прежнему тексту',
+      `applied migrations were edited after being applied: ${edited.map((file) => file.tag).join(', ')} — ` +
+        'drizzle will not repeat them, the database matches the previous text',
     );
   }
   const skipped = behind.filter((file) => !edited.includes(file));
   if (skipped.length > 0) {
     throw new Error(
-      `миграции ${skipped.map((file) => `${file.tag} (when ${file.folderMillis})`).join(', ')} старше последней ` +
-        `применённой (${last}, ${new Date(last).toISOString()}), а в журнале ${qualified} их нет: drizzle пропустил бы ` +
-        'их молча и навсегда. Обычно это миграция из ветки, влитой после более новой. Дайте ей метку новее ' +
-        'последней применённой (поле when в meta/_journal.json и порядок записей), чтобы она применилась.',
+      `migrations ${skipped.map((file) => `${file.tag} (when ${file.folderMillis})`).join(', ')} are older than the last ` +
+        `applied one (${last}, ${new Date(last).toISOString()}), and the journal ${qualified} does not have them: drizzle would skip ` +
+        'them silently and forever. Usually this is a migration from a branch merged after a newer one. Give it a timestamp newer than ' +
+        'the last applied one (the when field in meta/_journal.json and the order of entries) so that it gets applied.',
     );
   }
 }
 
-/** Теги записей журнала drizzle-kit — в том же порядке, что readMigrationFiles. */
+/** Tags of the drizzle-kit journal entries, in the same order as readMigrationFiles. */
 function readJournalTags(migrationsFolder: string): string[] {
   const parsed = JSON.parse(readFileSync(join(migrationsFolder, 'meta', '_journal.json'), 'utf8')) as {
     entries?: Array<{ tag?: unknown }>;

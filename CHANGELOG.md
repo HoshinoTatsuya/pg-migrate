@@ -5,6 +5,19 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.8.0] - 2026-11-29
+
+### Changed
+
+- **Breaking for anyone matching message text:** all messages, log lines, error texts, comments and test names
+  are now English (previously Russian). Error classes, codes and fields are unchanged; match on them, not on the
+  text. Migration directives (`-- pg-migrate:...`) were already English and are unchanged.
+
+### Migration
+
+- Code that matched the Russian message or log text must match the English text (for example
+  `Migrations not applied`) or, better, the error class and fields.
+
 ## [0.7.2] - 2026-11-21
 
 ### Changed

@@ -9,12 +9,12 @@ import type { PendingMigration } from './types/pending-migration.type';
 import type { StepContext } from './types/step-context.type';
 
 /**
- * Порционная миграция (бэкфилл): каждый оператор повторяется в автокоммите,
- * пока не затронет ноль строк; `$1` — размер порции. Каждая порция — своя
- * короткая транзакция под общим `lock_timeout`: блокировки строк держатся
- * миллисекунды, а не весь бэкфилл. Отказ посреди оставляет сделанные порции
- * сделанными, записи в журнале нет — следующий запуск продолжает с места, если
- * оператор выбирает только необработанные строки (`WHERE … IS NULL LIMIT $1`).
+ * A batched migration (backfill): each statement is repeated in autocommit
+ * until it touches zero rows; `$1` is the batch size. Each batch is its own
+ * short transaction under the common `lock_timeout`: row locks are held for
+ * milliseconds, not for the whole backfill. A failure in the middle leaves the finished batches
+ * finished, with no journal entry; the next run continues from where it stopped if
+ * the statement selects only unprocessed rows (`WHERE … IS NULL LIMIT $1`).
  */
 export async function runBatchedStep(
   client: Client,
@@ -30,7 +30,7 @@ export async function runBatchedStep(
       if (statement.trim() === '') {
         continue;
       }
-      // `$1` в комментарии или строке — не параметр: лишний параметр сервер отвергает (08P01).
+      // `$1` in a comment or a string is not a parameter: the server rejects an extra parameter (08P01).
       const parameters = /\$1(?!\d)/.test(sqlWithoutLiterals(statement)) ? [batchSize] : undefined;
       for (;;) {
         context.signal?.throwIfAborted();
@@ -39,7 +39,7 @@ export async function runBatchedStep(
         const affected = result.rowCount ?? 0;
         rows += affected;
         if (batches % MIGRATE_DEFAULTS.BATCH_REPORT_EVERY === 0) {
-          context.log(`миграция ${migration.tag}: порций ${batches}, строк ${rows}`);
+          context.log(`migration ${migration.tag}: batches ${batches}, rows ${rows}`);
         }
         if (affected === 0) {
           break;

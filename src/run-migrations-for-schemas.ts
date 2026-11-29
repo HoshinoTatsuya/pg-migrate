@@ -8,15 +8,15 @@ import type { MultiSchemaOptions } from './types/multi-schema-options.type';
 import type { SchemaRunReport } from './types/schema-run-report.type';
 
 /**
- * Одни и те же миграции по списку схем (схема на арендатора): для каждой —
- * `runMigrations` с журналом в этой схеме и `search_path` = схема на время её
- * миграций (операторы без схемы попадают в неё). Отчёт по каждой схеме;
- * отказ — `MultiSchemaMigrationError` с отчётами, по умолчанию после первой
- * упавшей схемы (остальные — `not-started`), с `continueOnError` — после всех.
- * Отмена (`signal`) останавливает обход всегда: оставшиеся — `not-started`,
- * наружу — `MultiSchemaMigrationError`, если отмена прервала схему, иначе
- * `signal.reason`. Схема, которую одновременно создаёт соседний запуск, —
- * не отказ.
+ * The same migrations over a list of schemas (a schema per tenant): for each one,
+ * `runMigrations` with the journal in that schema and `search_path` = the schema for the duration of its
+ * migrations (statements without a schema land in it). A report for every schema;
+ * a failure is a `MultiSchemaMigrationError` with the reports, by default after the first
+ * failed schema (the rest are `not-started`), with `continueOnError` after all of them.
+ * Cancellation (`signal`) always stops the walk: the remaining ones are `not-started`,
+ * what is thrown is a `MultiSchemaMigrationError` if the cancellation interrupted a schema, otherwise
+ * `signal.reason`. A schema that a neighbouring run creates at the same time is
+ * not a failure.
  */
 export async function runMigrationsForSchemas(
   client: Client,
@@ -24,24 +24,24 @@ export async function runMigrationsForSchemas(
 ): Promise<SchemaRunReport[]> {
   const { schemas, continueOnError, ...rest } = options;
   if (schemas.length === 0) {
-    throw new Error('runMigrationsForSchemas: список схем пуст');
+    throw new Error('runMigrationsForSchemas: the schema list is empty');
   }
   const duplicates = schemas.filter((schema, index) => schemas.indexOf(schema) !== index);
   if (duplicates.length > 0 || schemas.some((schema) => schema.trim() === '')) {
-    throw new Error(`runMigrationsForSchemas: пустые или повторённые схемы (${duplicates.join(', ')})`);
+    throw new Error(`runMigrationsForSchemas: empty or repeated schemas (${duplicates.join(', ')})`);
   }
   const reports: SchemaRunReport[] = [];
   let stopped = false;
   let cancelled = false;
   for (const schema of schemas) {
-    // Отмена останавливает обход и с continueOnError: остальные схемы — не
-    // начаты, а не «упали» по отмене одна за другой (с CREATE SCHEMA каждая).
+    // Cancellation stops the walk with continueOnError too: the remaining schemas are not
+    // started, rather than "failed" by cancellation one after another (each with CREATE SCHEMA).
     if (stopped || rest.signal?.aborted === true) {
       cancelled ||= !stopped;
       reports.push({ schema, status: 'not-started' });
       continue;
     }
-    rest.log(`схема ${schema}: миграции`);
+    rest.log(`schema ${schema}: migrations`);
     try {
       await createSchemaIfMissing(client, schema);
       await client.query("SELECT set_config('search_path', $1, false)", [quoteIdent(schema)]);
@@ -50,7 +50,7 @@ export async function runMigrationsForSchemas(
     } catch (error) {
       reports.push({ schema, status: 'failed', error });
       rest.log(
-        `схема ${schema}: отказ — ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`,
+        `schema ${schema}: failed — ${error instanceof Error ? error.message.split('\n')[0] : String(error)}`,
       );
       stopped = continueOnError !== true;
     } finally {
@@ -61,7 +61,7 @@ export async function runMigrationsForSchemas(
     throw new MultiSchemaMigrationError(reports);
   }
   if (cancelled) {
-    // Схемы остались не начатыми по отмене — это не успех.
+    // Schemas left unstarted by cancellation: that is not a success.
     rest.signal?.throwIfAborted();
   }
   return reports;

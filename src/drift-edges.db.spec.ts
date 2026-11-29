@@ -14,7 +14,7 @@ const BASE = 1_700_000_000_000;
 
 type Column = { name: string; type: string; notNull?: boolean; primaryKey?: boolean; default?: string };
 
-/** Таблица снимка drizzle-kit (version 7). */
+/** A drizzle-kit snapshot table (version 7). */
 const table = (
   name: string,
   columns: readonly Column[],
@@ -41,14 +41,14 @@ const writeSnapshot = (folder: string, index: number, tables: Record<string, unk
 };
 
 /**
- * Сверка схемы на настоящем Postgres: написания типов drizzle-kit против
- * `format_type`, ограничения, INVALID-индекс, схема арендатора, снимок
- * последней ПРИМЕНЁННОЙ миграции и имена длиннее 63 байт.
+ * Schema drift check on a real Postgres: drizzle-kit type spellings against
+ * `format_type`, constraints, an INVALID index, a tenant schema, the snapshot of the
+ * last APPLIED migration and names longer than 63 bytes.
  */
-describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_URL]', () => {
+describeDb('detectSchemaDrift: edge cases [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
 
-  it('типы drizzle-kit с пробелом, точностью у зоны, char без длины и массивы синонимов — без ложного column-type', async () => {
+  it('drizzle-kit types with a space, precision before the zone, char without a length and arrays of synonyms: no false column-type', async () => {
     state.folder = writeMigrations([
       {
         tag: '0000_types',
@@ -71,7 +71,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     expect(await detectSchemaDrift(client, { migrationsFolder: state.folder })).toEqual([]);
-    // Контроль: настоящая смена типа по-прежнему видна.
+    // Control: a real type change is still visible.
     await client.query('ALTER TABLE prices ALTER COLUMN amount TYPE numeric(12,2)');
     expect(await detectSchemaDrift(client, { migrationsFolder: state.folder })).toEqual([
       {
@@ -83,7 +83,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     ]);
   });
 
-  it('ограничения: снятые вручную PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK и добавленный CHECK — каждое названо', async () => {
+  it('constraints: PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK dropped by hand and an added CHECK are each named', async () => {
     state.folder = writeMigrations([
       {
         tag: '0000_keys',
@@ -148,7 +148,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     expect(drift).toHaveLength(7);
   });
 
-  it('индекс с ожидаемым именем, но INVALID (отказ CREATE INDEX CONCURRENTLY) — index-invalid', async () => {
+  it('an index with the expected name but INVALID (a failed CREATE INDEX CONCURRENTLY): index-invalid', async () => {
     state.folder = writeMigrations([
       {
         tag: '0000_t',
@@ -172,7 +172,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     ]);
   });
 
-  it('схема арендатора (runMigrationsForSchemas): таблицы снимка без схемы сверяются в ней, а не в public', async () => {
+  it('tenant schema (runMigrationsForSchemas): snapshot tables without a schema are checked in it, not in public', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE notes (id integer)'] },
     ]);
@@ -192,7 +192,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     ]);
   });
 
-  it('после фазы expand — снимок последней ПРИМЕНЁННОЙ миграции, а не отложенной contract', async () => {
+  it('after phase expand: the snapshot of the last APPLIED migration, not of the deferred contract one', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE items (id integer, legacy text)'] },
       {
@@ -219,7 +219,7 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
     expect(await detectSchemaDrift(client, { migrationsFolder: state.folder })).toEqual([]);
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, phase: 'contract' });
     expect(await detectSchemaDrift(client, { migrationsFolder: state.folder })).toEqual([]);
-    // Журнал есть, а миграций каталога в нём нет — сверять не с чем: отказ, а не «расхождений нет».
+    // The journal exists, but none of the folder migrations is in it: nothing to compare with, a refusal, not "no drift".
     await expect(
       detectSchemaDrift(client, {
         migrationsFolder: state.folder,
@@ -234,10 +234,10 @@ describeDb('detectSchemaDrift: краевые случаи [нужен PG_TEST_U
         migrationsSchema: 'public',
         migrationsTable: 'other',
       }),
-    ).rejects.toThrow('нет ни одной миграции каталога');
+    ).rejects.toThrow('none of the folder migrations');
   });
 
-  it('имя индекса и ограничения длиннее 63 байт — сравнивается обрезанным, как его хранит Postgres', async () => {
+  it('an index and constraint name longer than 63 bytes is compared truncated, as Postgres stores it', async () => {
     const longIndex = `items_${'very_long_column_name_'.repeat(4)}idx`;
     const longCheck = `items_${'very_long_condition_name_'.repeat(4)}check`;
     state.folder = writeMigrations([

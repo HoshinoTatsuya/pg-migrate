@@ -1,10 +1,10 @@
 import { TYPE_ALIASES } from './constants/type-aliases.constant';
 
 /**
- * Тип колонки в одной форме для сравнения снимка с базой: нижний регистр, без
- * кавычек и схемы, `timestamp (0)` → `timestamp(0)`, `numeric(10, 2)` →
- * `numeric(10,2)` (drizzle пишет пробел, `format_type` — нет), синонимы → имя Postgres,
- * `timestamp`/`time` без зоны — с явным `without time zone`, как у `format_type`.
+ * A column type in one form for comparing the snapshot with the database: lower case, without
+ * quotes and schema, `timestamp (0)` → `timestamp(0)`, `numeric(10, 2)` →
+ * `numeric(10,2)` (drizzle writes a space, `format_type` does not), synonyms → the Postgres name,
+ * `timestamp`/`time` without a zone get an explicit `without time zone`, as `format_type` prints them.
  */
 export function normalizeColumnType(type: string): string {
   let value = type

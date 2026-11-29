@@ -2,11 +2,11 @@ import { postgresIdentifier } from './postgres-identifier';
 import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 
 /**
- * Ограничения таблицы по снимку: первичный ключ — набором колонок (имя у
- * ключа колонки снимок не хранит), UNIQUE, внешние ключи и CHECK — по именам
- * (как их сохранит Postgres). Вид ограничения, которого в снимке нет вовсе
- * (ранняя версия drizzle-kit без `checkConstraints`), — `undefined`: не
- * сверяется, а не «ожидается ноль».
+ * Table constraints according to the snapshot: the primary key as a set of columns (the snapshot
+ * does not store the name of a column key), UNIQUE, foreign keys and CHECK by name
+ * (as Postgres will store them). A constraint kind that is absent from the snapshot entirely
+ * (an early drizzle-kit version without `checkConstraints`) is `undefined`: not
+ * checked, rather than "zero expected".
  */
 export function expectedConstraints(table: DrizzleSnapshot['tables'][string]): {
   readonly primaryKey: readonly string[];

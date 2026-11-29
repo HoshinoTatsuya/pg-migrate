@@ -3,10 +3,10 @@ import type { expectedConstraints } from './expected-constraints';
 import type { SchemaDrift } from './types/schema-drift.type';
 
 /**
- * Расхождение ограничений одной таблицы: первичный ключ — по набору колонок
- * (`схема.таблица PRIMARY KEY (a, b)`), остальные — по имени
- * (`схема.таблица.имя`, в `expected`/`actual` — вид). Вид, который снимок не
- * описывает, не сверяется.
+ * Constraint drift of one table: the primary key by its set of columns
+ * (`schema.table PRIMARY KEY (a, b)`), the others by name
+ * (`schema.table.name`, the kind goes to `expected`/`actual`). A kind the snapshot does not
+ * describe is not checked.
  */
 export function constraintDrift(
   qualified: string,

@@ -1,36 +1,36 @@
 import type { MigrationPlan } from './types/migration-plan.type';
 
-/** План строками для журнала деплоя: шаг, миграция, оператор (до 120 символов) и его блокировка. */
+/** The plan as lines for the deploy log: step, migration, statement (up to 120 characters) and its lock. */
 export function formatMigrationPlan(plan: MigrationPlan): string[] {
   if (plan.steps.length === 0) {
     return [
       plan.deferred.length > 0
-        ? `применять нечего; отложены до фазы contract: ${plan.deferred.join(', ')}`
-        : 'применять нечего',
+        ? `nothing to apply; deferred until phase contract: ${plan.deferred.join(', ')}`
+        : 'nothing to apply',
     ];
   }
   const lines: string[] = [];
   plan.steps.forEach((step, index) => {
     lines.push(
-      `шаг ${index + 1} (${step.kind}): ${step.migrations.map((migration) => migration.tag).join(', ')}`,
+      `step ${index + 1} (${step.kind}): ${step.migrations.map((migration) => migration.tag).join(', ')}`,
     );
     for (const migration of step.migrations) {
       for (const statement of migration.statements) {
         const text = statement.text.replace(/\s+/g, ' ');
         const flags = [
-          statement.lock.blocksWrites ? 'останавливает запись' : '',
-          statement.lock.blocksReads ? 'останавливает чтение' : '',
+          statement.lock.blocksWrites ? 'blocks writes' : '',
+          statement.lock.blocksReads ? 'blocks reads' : '',
         ].filter((flag) => flag !== '');
         lines.push(
           `  ${migration.tag}: ${text.length > 120 ? `${text.slice(0, 117)}...` : text} — ` +
-            `${statement.lock.mode ?? 'блокировка не классифицирована'}` +
+            `${statement.lock.mode ?? 'lock not classified'}` +
             `${flags.length > 0 ? ` (${flags.join(', ')})` : ''}: ${statement.lock.note}`,
         );
       }
     }
   });
   if (plan.deferred.length > 0) {
-    lines.push(`отложены до фазы contract: ${plan.deferred.join(', ')}`);
+    lines.push(`deferred until phase contract: ${plan.deferred.join(', ')}`);
   }
   return lines;
 }

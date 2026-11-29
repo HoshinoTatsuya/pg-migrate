@@ -2,45 +2,45 @@ import { deepFreeze } from '../deep-freeze';
 
 export const MIGRATE_DEFAULTS = {
   /**
-   * Потолок ожидания блокировки таблицы миграцией. Без потолка чужая открытая
-   * транзакция (дамп, забытая сессия psql) держала бы мигратор, а он — всё,
-   * что уже запер, бессрочно: каждый запрос приложения к этой таблице встал бы
-   * в очередь за ним.
+   * Ceiling for a migration waiting for a table lock. Without a ceiling, someone else's open
+   * transaction (a dump, a forgotten psql session) would hold the migrator, and the migrator would hold everything
+   * it has already locked, indefinitely: every application query to that table would queue
+   * up behind it.
    */
   LOCK_TIMEOUT_MS: 5_000,
   /**
-   * Потолок ожидания advisory-лока миграций (второй запуск ждёт первого).
-   * Первый честно работающий запуск длится минуты; час — это уже не ожидание,
-   * а зависший держатель (сессия упавшего хоста живёт до keepalive TCP ~2 ч).
-   * Без потолка деплой висел до таймаута CI и молчал.
+   * Ceiling for waiting for the migration advisory lock (a second run waits for the first).
+   * The first honestly working run lasts minutes; an hour is no longer waiting
+   * but a hung holder (a session of a crashed host lives until TCP keepalive, ~2 h).
+   * Without a ceiling the deploy hung until the CI timeout and stayed silent.
    */
   LOCK_WAIT_MS: 15 * 60_000,
-  /** Как часто спрашивать лок и печатать, кто его держит. */
+  /** How often to ask for the lock and print who holds it. */
   LOCK_POLL_MS: 2_000,
   LOCK_REPORT_EVERY_MS: 30_000,
   /**
-   * Потолок ожидания блокировок для шагов ВНЕ транзакции (`CREATE INDEX
-   * CONCURRENTLY`): CIC ждёт конца каждой транзакции, которая пишет в таблицу
-   * или держит старый снимок, и под общим `lock_timeout` (5 с) отказывал при
-   * любом писателе старше потолка, оставляя INVALID-индекс. Его ожидание не
-   * блокирует запись (SHARE UPDATE EXCLUSIVE), поэтому потолок — минуты.
+   * Lock wait ceiling for steps OUTSIDE a transaction (`CREATE INDEX
+   * CONCURRENTLY`): CIC waits for the end of every transaction that writes to the table
+   * or holds an old snapshot, and under the common `lock_timeout` (5 s) it refused on
+   * any writer older than the ceiling, leaving an INVALID index. Its waiting does not
+   * block writes (SHARE UPDATE EXCLUSIVE), so the ceiling is minutes.
    */
   NO_TRANSACTION_LOCK_TIMEOUT_MS: 10 * 60_000,
-  /** Размер порции и пауза между порциями миграции `batched`. */
+  /** Batch size and pause between batches of a `batched` migration. */
   BATCH_SIZE: 1_000,
   BATCH_PAUSE_MS: 50,
-  /** Как часто писать прогресс порционной миграции (порций). */
+  /** How often to log the progress of a batched migration (in batches). */
   BATCH_REPORT_EVERY: 100,
-  /** Миграция дольше этого — строка-предупреждение в лог (тренд «миграции дольше» до инцидента). */
+  /** A migration longer than this gets a warning line in the log (the "migrations get longer" trend before an incident). */
   SLOW_MIGRATION_MS: 60_000,
   /**
-   * Нижний порог попытки соединения: остаток до дедлайна меньше — новой
-   * попытки нет. Попытка с потолком в единицы мс не успевает ничего и подменяет
-   * настоящую причину отказа («password authentication failed») таймаутом.
+   * Floor for a connection attempt: if less is left until the deadline, there is no new
+   * attempt. An attempt with a ceiling of a few ms achieves nothing and replaces
+   * the real failure cause ("password authentication failed") with a timeout.
    */
   MIN_CONNECT_ATTEMPT_MS: 1_000,
   SCHEMA: 'public',
-  /** Схема журнала drizzle, если migrationsSchema не задан (так решает сам drizzle-orm). */
+  /** drizzle journal schema when migrationsSchema is not set (drizzle-orm itself decides so). */
   JOURNAL_SCHEMA: 'drizzle',
   JOURNAL_TABLE: '__drizzle_migrations',
 } as const;

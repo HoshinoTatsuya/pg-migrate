@@ -1,9 +1,9 @@
 /**
- * Текст оператора без комментариев (`--`, вложенные `/* … *\/`), строк
- * (`'…'`, `E'…'` с `\'`, `$тег$…$тег$`) и идентификаторов в кавычках — на их
- * месте пробел. По нему ищется то, что видит сервер как код: `$1` в комментарии
- * или строке — не параметр. Незакрытая строка или комментарий — остаток до
- * конца текста считается данными (сервер такой оператор всё равно отвергнет).
+ * Statement text without comments (`--`, nested `/* … *\/`), strings
+ * (`'…'`, `E'…'` with `\'`, `$tag$…$tag$`) and quoted identifiers: in their
+ * place, a space. It is used to look for what the server sees as code: `$1` in a comment
+ * or a string is not a parameter. An unclosed string or comment: the rest up to
+ * the end of the text is treated as data (the server rejects such a statement anyway).
  */
 export function sqlWithoutLiterals(text: string): string {
   let out = '';

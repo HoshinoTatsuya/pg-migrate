@@ -1,4 +1,4 @@
-/** `meta/_journal.json` drizzle-kit: записи по порядку применения. */
+/** drizzle-kit `meta/_journal.json`: entries in apply order. */
 export interface JournalFile {
   readonly entries: ReadonlyArray<{
     readonly idx?: number;

@@ -20,8 +20,8 @@ const CIC = {
   ],
 };
 
-/** Нарезка на шаги, транзакции, повторы, пометки и отчёт — на настоящем Postgres. */
-describeDb('шаги применения [нужен PG_TEST_URL]', () => {
+/** Step split, transactions, retries, markers and the report, on a real Postgres. */
+describeDb('apply steps [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
 
   const journal = async (client: Client): Promise<string[]> =>
@@ -33,7 +33,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
   const exists = async (client: Client, name: string): Promise<boolean> =>
     (await client.query('SELECT to_regclass($1) AS t', [name])).rows[0].t !== null;
 
-  it('обычная миграция в каталоге с помеченной идёт В ТРАНЗАКЦИИ: её отказ откатывает её целиком', async () => {
+  it('an ordinary migration in a folder with a marked one runs IN A TRANSACTION: its failure rolls it back entirely', async () => {
     state.folder = writeMigrations([
       TABLE,
       CIC,
@@ -47,12 +47,12 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }),
     ).rejects.toThrow('no_such_table');
-    // Вне транзакции первый оператор остался бы: таблица была бы.
+    // Outside a transaction the first statement would stay: the table would exist.
     expect(await exists(client, 'half_done')).toBe(false);
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
   });
 
-  it('повторный запуск после миграции вне транзакции, последней в журнале, — без повтора и без второй записи', async () => {
+  it('a repeated run after a migration outside a transaction, last in the journal, does not repeat it and adds no second entry', async () => {
     state.folder = writeMigrations([TABLE, CIC]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
@@ -61,7 +61,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
   });
 
-  it('пустая база, первая же миграция помечена: журнал заведён, миграция записана', async () => {
+  it('empty database, the very first migration is marked: the journal is created, the migration is recorded', async () => {
     state.folder = writeMigrations([
       {
         tag: '0000_first',
@@ -75,7 +75,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(await exists(client, 'first_one')).toBe(true);
   });
 
-  it('без записываемого tmpdir (readOnlyRootFilesystem) смешанный каталог применяется', async () => {
+  it('without a writable tmpdir (readOnlyRootFilesystem) a mixed folder is applied', async () => {
     state.folder = writeMigrations([
       TABLE,
       CIC,
@@ -92,7 +92,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000), String(BASE + 2000)]);
   });
 
-  it('повторы по lock_timeout исчерпаны — отказ после ровно attempts попыток', async () => {
+  it('lock_timeout retries exhausted: a refusal after exactly attempts attempts', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
@@ -113,15 +113,15 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
           lockTimeoutRetry: { attempts: 3, backoffMs: 0 },
         }),
       ).rejects.toThrow('canceling statement due to lock timeout');
-      const retries = state.lines.filter((line) => line.includes('ждала блокировку'));
-      expect(retries.map((line) => /попытка (\d) из 3/.exec(line)?.[1])).toEqual(['1', '2']);
-      expect(retries.every((line) => line.includes('её транзакция откачена целиком'))).toBe(true);
+      const retries = state.lines.filter((line) => line.includes('waited for a lock'));
+      expect(retries.map((line) => /attempt (\d) of 3/.exec(line)?.[1])).toEqual(['1', '2']);
+      expect(retries.every((line) => line.includes('its transaction was rolled back entirely'))).toBe(true);
     } finally {
       await holder.query('ROLLBACK');
     }
   });
 
-  it('transactionPerMigration: ранняя миграция фиксируется до поздней — её блокировка не держится, отказ поздней её не откатывает', async () => {
+  it('transactionPerMigration: an early migration commits before a later one, its lock is not held, a failure of the later one does not roll it back', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
@@ -140,7 +140,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     await reader.query("SET lock_timeout = '300ms'");
     const readDuringLate = async (): Promise<string> => {
       await waitUntil(
-        'поздняя миграция спит',
+        'the later migration is sleeping',
         async () =>
           (
             await reader.query(
@@ -149,11 +149,11 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
           ).rows.length > 0,
       );
       return reader.query('SELECT count(*) FROM big').then(
-        () => 'прочитано',
+        () => 'read',
         (error: Error) => error.message,
       );
     };
-    // По умолчанию одной транзакцией: ACCESS EXCLUSIVE ранней держится, пока спит поздняя.
+    // By default in one transaction: the ACCESS EXCLUSIVE of the early one is held while the later one sleeps.
     const [together, readTogether] = await Promise.all([
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }).catch(
         (error: Error) => error,
@@ -173,25 +173,25 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
       readDuringLate(),
     ]);
     expect(apart).toBeInstanceOf(Error);
-    expect(readApart).toBe('прочитано');
+    expect(readApart).toBe('read');
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
   });
 
-  it('метки не по порядку при нарезке на шаги — отказ до любых изменений', async () => {
+  it('timestamps out of order when splitting into steps: a refusal before any changes', async () => {
     state.folder = writeMigrations([
       TABLE,
       CIC,
-      // Новее помеченной по порядку журнала, но с меткой старше: шаг drizzle её пропустил бы.
+      // Newer than the marked one in journal order, but with an older timestamp: the drizzle step would skip it.
       { tag: '0002_col', when: BASE + 500, statements: ['ALTER TABLE big ADD COLUMN note text'] },
     ]);
     const client = await connect();
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }),
-    ).rejects.toThrow('метки миграций не по порядку: 0002_col');
+    ).rejects.toThrow('migration timestamps out of order: 0002_col');
     expect(await exists(client, 'big')).toBe(false);
   });
 
-  it('beforeMigrate записал журнал так, что миграция стала пропущенной, — отказ проверкой ПОСЛЕ хука', async () => {
+  it('beforeMigrate wrote the journal so that a migration became skipped: refused by the check AFTER the hook', async () => {
     const first = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
     const second = { tag: '0001_b', when: BASE + 1000, statements: ['CREATE TABLE b (x integer)'] };
     state.folder = writeMigrations([first, second]);
@@ -201,7 +201,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
       lockKey: 'k',
       migrationsFolder: state.folder,
       log,
-      // Пометка базовой миграции, ошибочно отметившая вторую применённой, а первую — нет.
+      // A baseline adoption that wrongly marked the second one as applied and not the first.
       beforeMigrate: async (session) => {
         await session.query('CREATE SCHEMA IF NOT EXISTS drizzle');
         await session.query(
@@ -213,11 +213,11 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
         ]);
       },
     }).catch((error: unknown) => error as Error);
-    expect((failure as Error).message).toContain('миграции 0000_a');
+    expect((failure as Error).message).toContain('migrations 0000_a');
     expect(await exists(client, 'a')).toBe(false);
   });
 
-  it('порционная миграция: бэкфилл порциями до нуля строк, отчёт со строками и порциями; прерванная продолжается с места', async () => {
+  it('batched migration: backfill in batches down to zero rows, a report with rows and batches; an interrupted one continues where it stopped', async () => {
     state.folder = writeMigrations([
       {
         tag: '0000_rows',
@@ -248,21 +248,21 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
       },
       BACKFILL,
     ]);
-    // Отмена посреди: сделанные порции остаются, записи в журнале нет.
+    // Cancellation midway: the batches done stay, there is no journal entry.
     const controller = new AbortController();
     const filled = async (): Promise<number> =>
       (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM rows WHERE note = 'x'")).rows[0]
         ?.n ?? -1;
     const watcher = await connect();
-    void waitUntil('первая порция', async () => {
+    void waitUntil('first batch', async () => {
       const { rows } = await watcher.query<{ n: number }>(
         "SELECT count(*)::int AS n FROM rows WHERE note = 'x'",
       );
       return (rows[0]?.n ?? 0) >= 1000;
-    }).then(() => controller.abort(new Error('остановка пода')));
+    }).then(() => controller.abort(new Error('pod stopping')));
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, signal: controller.signal }),
-    ).rejects.toThrow('остановка пода');
+    ).rejects.toThrow('pod stopping');
     const partial = await filled();
     expect(partial).toBeGreaterThanOrEqual(1000);
     expect(partial).toBeLessThan(2500);
@@ -271,12 +271,12 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(await filled()).toBe(2500);
     expect(report.steps).toHaveLength(1);
     expect(report.steps[0]).toMatchObject({ tags: ['0001_backfill'], kind: 'batched', rows: 2500 - partial });
-    // Порций — по тысяче и одна пустая, по которой видно, что строк не осталось.
+    // Batches of a thousand plus one empty one, which shows that no rows are left.
     expect(report.steps[0]?.batches).toBe(Math.ceil((2500 - partial) / 1000) + 1);
     expect(await journal(client)).toEqual([String(BASE), String(BASE + 1000)]);
   });
 
-  it('незнакомая директива — отказ с файлом до любых изменений', async () => {
+  it('an unknown directive: a refusal naming the file before any changes', async () => {
     state.folder = writeMigrations([
       TABLE,
       {
@@ -288,11 +288,11 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     const client = await connect();
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }),
-    ).rejects.toThrow('миграция 0001_typo: «-- pg-migrate:bached» — незнакомая директива');
+    ).rejects.toThrow('migration 0001_typo: "-- pg-migrate:bached" — unknown directive');
     expect(await exists(client, 'big')).toBe(false);
   });
 
-  it('фазы: expand откладывает contract и всё после, contract с неприменёнными до него — отказ', async () => {
+  it('phases: expand defers contract and everything after it, contract with unapplied ones before it is refused', async () => {
     const EXPAND = { tag: '0001_add', when: BASE + 1000, statements: ['ALTER TABLE big ADD COLUMN v2 text'] };
     const CONTRACT = {
       tag: '0002_drop',
@@ -304,7 +304,9 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     const client = await connect();
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, phase: 'contract' }),
-    ).rejects.toThrow('фаза contract: перед contract-миграцией 0002_drop не применены 0000_t, 0001_add');
+    ).rejects.toThrow(
+      'phase contract: before contract migration 0002_drop, 0000_t, 0001_add are not applied',
+    );
     expect(await exists(client, 'big')).toBe(false);
     const expand = await runMigrations(client, {
       lockKey: 'k',
@@ -324,7 +326,7 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(contract.deferred).toEqual([]);
   });
 
-  it('отчёт: шаги с длительностью, медленная миграция — предупреждение', async () => {
+  it('report: steps with durations, a slow migration gets a warning', async () => {
     state.folder = writeMigrations([
       TABLE,
       CIC,
@@ -346,19 +348,19 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     expect(report.durationMs).toBeGreaterThanOrEqual(
       report.steps.reduce((sum, step) => sum + step.durationMs, 0),
     );
-    expect(state.lines.filter((line) => line.startsWith('медленная миграция: 0002_slow'))).toHaveLength(1);
-    expect(state.lines.some((line) => line.startsWith('применено: 0001_idx (no-transaction) за'))).toBe(true);
+    expect(state.lines.filter((line) => line.startsWith('slow migration: 0002_slow'))).toHaveLength(1);
+    expect(state.lines.some((line) => line.startsWith('applied: 0001_idx (no-transaction) in'))).toBe(true);
   });
 
-  it('отредактированная применённая и пропущенная вместе: отказ называет только пропущенную, строка — только отредактированную', async () => {
+  it('an edited applied one and a skipped one together: the refusal names only the skipped one, the line only the edited one', async () => {
     const first = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
     const third = { tag: '0002_c', when: BASE + 2000, statements: ['CREATE TABLE c (x integer)'] };
     state.folder = writeMigrations([first, third]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    // Ничего не правили — ни строки об отредактированных.
-    expect(state.lines.some((line) => line.includes('отредактированы'))).toBe(false);
+    // Nothing was edited: not a single line about edited ones.
+    expect(state.lines.some((line) => line.includes('were edited'))).toBe(false);
     state.folder = writeMigrations([
       { ...first, statements: ['CREATE TABLE a (x integer, y integer)'] },
       { tag: '0001_b', when: BASE + 1000, statements: ['CREATE TABLE b (x integer)'] },
@@ -367,9 +369,9 @@ describeDb('шаги применения [нужен PG_TEST_URL]', () => {
     const failure = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }).catch(
       (error: unknown) => error as Error,
     );
-    expect((failure as Error).message).toMatch(/^миграции 0001_b \(when \d+\) старше последней/);
+    expect((failure as Error).message).toMatch(/^migrations 0001_b \(when \d+\) are older than the last/);
     expect((failure as Error).message).not.toContain('0000_a');
-    const edited = state.lines.filter((line) => line.includes('отредактированы'));
+    const edited = state.lines.filter((line) => line.includes('were edited'));
     expect(edited).toHaveLength(1);
     expect(edited[0]).toContain('0000_a');
     expect(edited[0]).not.toContain('0001_b');

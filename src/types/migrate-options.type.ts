@@ -4,103 +4,103 @@ import type { LockKeyHash } from '../constants/lock-key-hash.constant';
 import type { MigrationPhase } from './migration-phase.type';
 
 export interface MigrateOptions {
-  /** Ключ advisory-лока: `'<сервис>:schema-migrations'`. Свой у каждого сервиса одной базы. */
+  /** Advisory lock key: `'<service>:schema-migrations'`. Each service of one database has its own. */
   readonly lockKey: string;
-  /** Каталог миграций drizzle-kit (`meta/_journal.json` + `*.sql`). */
+  /** drizzle-kit migrations folder (`meta/_journal.json` + `*.sql`). */
   readonly migrationsFolder: string;
   readonly lockTimeoutMs?: number;
-  /** Потолок ожидания advisory-лока (по умолчанию MIGRATE_DEFAULTS.LOCK_WAIT_MS). */
+  /** Advisory lock wait ceiling (default MIGRATE_DEFAULTS.LOCK_WAIT_MS). */
   readonly lockWaitMs?: number;
   /**
-   * Интервал опроса лока, мс (по умолчанию MIGRATE_DEFAULTS.LOCK_POLL_MS):
-   * больше нуля и не больше TIMER_LIMIT.MAX_DELAY_MS, иначе отказ до лока.
+   * Lock poll interval, ms (default MIGRATE_DEFAULTS.LOCK_POLL_MS):
+   * greater than zero and at most TIMER_LIMIT.MAX_DELAY_MS, otherwise a refusal before the lock.
    */
   readonly lockPollMs?: number;
   /**
-   * Схема, в которой проверяются INVALID-индексы. Журнал миграций она НЕ
-   * переносит (журнал — `migrationsSchema`): перенос по умолчанию сменил бы
-   * журнал у тех, кто уже задал схему, и drizzle применил бы все миграции
-   * заново. Схема задана, а `migrationsSchema` нет — строка в журнал деплоя.
-   * Заданный `migrationsSchema` проверяется на INVALID-индексы тоже.
+   * The schema in which INVALID indexes are checked. It does NOT move the
+   * migration journal (the journal is `migrationsSchema`): moving it by default would change
+   * the journal for those who already set a schema, and drizzle would apply all migrations
+   * again. Schema set but `migrationsSchema` not set: a line in the deploy log.
+   * A set `migrationsSchema` is checked for INVALID indexes too.
    */
   readonly schema?: string;
   /**
-   * Под локом, ДО миграций: пометка базовой миграции (baseline adoption) и
-   * прочее, что обязано идти в той же сессии, что держит лок.
+   * Under the lock, BEFORE the migrations: baseline adoption (marking the base migration) and
+   * anything else that must run in the same session that holds the lock.
    */
   readonly beforeMigrate?: (client: Client) => Promise<void>;
-  /** Под локом, ПОСЛЕ миграций: например, проверка каталога схемы. */
+  /** Under the lock, AFTER the migrations: for example, a schema catalog check. */
   readonly afterMigrate?: (client: Client) => Promise<void>;
   readonly log: (line: string) => void;
   /**
-   * Отмена (SIGTERM пода, дедлайн джобы): прерывает ожидание лока и не даёт
-   * начать миграции. Уже идущую миграцию drizzle не прерывает — её откатит
-   * сервер вместе с сессией, если вызывающий закроет соединение.
+   * Cancellation (pod SIGTERM, job deadline): interrupts the lock wait and does not let
+   * the migrations start. A migration already running is not interrupted by drizzle: the
+   * server rolls it back together with the session if the caller closes the connection.
    */
   readonly signal?: AbortSignal;
-  /** Число лока из ключа: `hashtext` (по умолчанию, 32 бита) или `int8` (64 бита). */
+  /** Lock number from the key: `hashtext` (default, 32 bits) or `int8` (64 bits). */
   readonly lockKeyHash?: LockKeyHash;
   /**
-   * Схема и таблица журнала drizzle (по умолчанию `drizzle.__drizzle_migrations`).
-   * Журнал по умолчанию общий для всех сервисов базы, которые его не задали, а
-   * drizzle применяет только миграции НОВЕЕ последней записи журнала: миграция
-   * сервиса старше чужой последней записи молча пропускается. Сервисам,
-   * делящим базу, — свой журнал.
+   * Schema and table of the drizzle journal (default `drizzle.__drizzle_migrations`).
+   * The default journal is shared by all services of the database that did not set one, and
+   * drizzle applies only migrations NEWER than the last journal entry: a service's migration
+   * older than someone else's last entry is silently skipped. Services
+   * sharing a database need their own journal.
    */
   readonly migrationsSchema?: string;
   readonly migrationsTable?: string;
   /**
-   * Потолки сессии мигратора, мс (целые > 0); по умолчанию не ставятся:
-   * миграция данных законно идёт минутами. Под PgBouncer в session mode или
-   * напрямую; в transaction mode мигратор не работает вовсе (сессионный лок).
+   * Migrator session ceilings, ms (integers > 0); not set by default:
+   * a data migration legitimately runs for minutes. Under PgBouncer in session mode or
+   * directly; in transaction mode the migrator does not work at all (session lock).
    */
   readonly statementTimeoutMs?: number;
   readonly idleInTransactionTimeoutMs?: number;
   /**
-   * Повтор миграций, отказавших по `lock_timeout` (55P03): чужая транзакция
-   * держала таблицу. Транзакция шага откатывается целиком; шаг вне транзакции —
-   * нет, и если он оставил INVALID-индекс, повтора не будет (IF NOT EXISTS
-   * пропустил бы недостроенный индекс), пока его не уберут вручную или опцией
-   * `cleanupInvalidIndexes`. Перед каждым повтором — проверка INVALID-индексов.
-   * По умолчанию выключен — деплой отказывает сразу, как до 0.4.0.
-   * Пауза — `backoffMs × 2^(попытка−1)` с разбросом.
+   * Retry of migrations that failed on `lock_timeout` (55P03): another transaction
+   * held the table. A step's transaction is rolled back entirely; a step outside a transaction
+   * is not, and if it left an INVALID index there will be no retry (IF NOT EXISTS
+   * would skip the unfinished index) until it is removed by hand or by the
+   * `cleanupInvalidIndexes` option. Before each retry: an INVALID index check.
+   * Off by default: the deploy refuses at once, as before 0.4.0.
+   * Pause: `backoffMs × 2^(attempt−1)` with jitter.
    */
   readonly lockTimeoutRetry?: { readonly attempts: number; readonly backoffMs: number };
   /**
-   * Ещё схемы для проверки INVALID-индексов до миграций — сверх `schema` и
-   * `migrationsSchema`: таблицы сервиса бывают и в третьей схеме.
+   * More schemas to check for INVALID indexes before the migrations, on top of `schema` and
+   * `migrationsSchema`: a service's tables can live in a third schema too.
    */
   readonly invalidIndexSchemas?: readonly string[];
   /**
-   * `lock_timeout` шагов ВНЕ транзакции, мс (по умолчанию
-   * `MIGRATE_DEFAULTS.NO_TRANSACTION_LOCK_TIMEOUT_MS`, 10 мин). `CREATE INDEX
-   * CONCURRENTLY` ждёт конца каждой транзакции, пишущей в таблицу или держащей
-   * старый снимок; под общим `lockTimeoutMs` он отказывал при любом писателе
-   * старше потолка и оставлял INVALID-индекс. Ожидание CIC запись не блокирует.
+   * `lock_timeout` of steps OUTSIDE a transaction, ms (default
+   * `MIGRATE_DEFAULTS.NO_TRANSACTION_LOCK_TIMEOUT_MS`, 10 min). `CREATE INDEX
+   * CONCURRENTLY` waits for the end of every transaction that writes to the table or holds
+   * an old snapshot; under the shared `lockTimeoutMs` it failed on any writer
+   * older than the ceiling and left an INVALID index. Waiting for CIC does not block writes.
    */
   readonly noTransactionLockTimeoutMs?: number;
   /**
-   * Убирать INVALID-индексы, оставленные упавшим шагом вне транзакции
-   * (`DROP INDEX CONCURRENTLY`), — тогда повтор по `lockTimeoutRetry` строит их
-   * заново. Убираются только индексы, которых до шага не было. По умолчанию
-   * выключено: отказ с командой уборки в тексте.
+   * Remove INVALID indexes left by a failed step outside a transaction
+   * (`DROP INDEX CONCURRENTLY`), so that a `lockTimeoutRetry` retry builds them
+   * again. Only indexes that did not exist before the step are removed. Off by
+   * default: a refusal with the cleanup command in its text.
    */
   readonly cleanupInvalidIndexes?: boolean;
   /**
-   * Каждая транзакционная миграция — своей транзакцией. По умолчанию все
-   * ожидающие подряд идут одной (как `migrate` drizzle): `ACCESS EXCLUSIVE`
-   * ранней миграции держится весь бэкфилл поздней. С опцией отказ поздней не
-   * откатывает ранние — они остаются применёнными и записанными в журнал.
+   * Each transactional migration in its own transaction. By default all
+   * pending ones in a row go in one (like drizzle's `migrate`): the `ACCESS EXCLUSIVE`
+   * of an early migration is held for the whole backfill of a later one. With the option, a failure
+   * of a later one does not roll back the earlier ones: they stay applied and recorded in the journal.
    */
   readonly transactionPerMigration?: boolean;
   /**
-   * Фаза запуска (expand/contract, `MIGRATION_PHASE`). `expand` — до выкатки
-   * кода: применяется всё до первой ожидающей contract-миграции (пометка
-   * `-- pg-migrate:phase=contract`), она и следующие откладываются. `contract`
-   * — после выкатки: отказ, если перед contract-миграцией есть неприменённые
-   * (код выкатывался без них). Не задана — фазы не учитываются.
+   * Run phase (expand/contract, `MIGRATION_PHASE`). `expand` runs before the code
+   * rollout: everything up to the first pending contract migration (marker
+   * `-- pg-migrate:phase=contract`) is applied, it and the following ones are deferred. `contract`
+   * runs after the rollout: a refusal if there are unapplied migrations before a contract migration
+   * (the code was rolled out without them). Not set: phases are not considered.
    */
   readonly phase?: MigrationPhase;
-  /** Миграция дольше — строка-предупреждение (по умолчанию `MIGRATE_DEFAULTS.SLOW_MIGRATION_MS`). */
+  /** A migration longer than this gets a warning line (default `MIGRATE_DEFAULTS.SLOW_MIGRATION_MS`). */
   readonly slowMigrationMs?: number;
 }

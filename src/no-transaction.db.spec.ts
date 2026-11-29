@@ -30,220 +30,223 @@ const CIC = {
 const COLUMN = { tag: '0002_col', when: BASE + 2000, statements: ['ALTER TABLE big ADD COLUMN note text'] };
 
 /**
- * `CREATE INDEX CONCURRENTLY` и INVALID-индексы на настоящем Postgres 17:
- * держатель-писатель (CIC ждёт конца каждой пишущей транзакции), держатель
- * старого снимка (REPEATABLE READ), повтор по lock_timeout с `IF NOT EXISTS`.
+ * `CREATE INDEX CONCURRENTLY` and INVALID indexes on a real Postgres 17:
+ * a writing holder (CIC waits for the end of every writing transaction), a holder
+ * of an old snapshot (REPEATABLE READ), a lock_timeout repeat with `IF NOT EXISTS`.
  */
-describeDb('шаг вне транзакции: CIC, INVALID-индексы, свой потолок блокировок [нужен PG_TEST_URL]', () => {
-  const harness = migratorDatabase(adminUrl);
-  const { state, log, connect } = harness;
+describeDb(
+  'step outside a transaction: CIC, INVALID indexes, its own lock ceiling [needs PG_TEST_URL]',
+  () => {
+    const harness = migratorDatabase(adminUrl);
+    const { state, log, connect } = harness;
 
-  const journalTags = async (client: Client): Promise<string[]> =>
-    (
-      await client.query<{ created_at: string }>(
-        'SELECT created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at',
-      )
-    ).rows.map((row) => row.created_at);
-  const indexValidity = async (client: Client, name: string): Promise<boolean | null> =>
-    (
-      await client.query<{ valid: boolean }>(
-        'SELECT i.indisvalid AS valid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1',
-        [name],
-      )
-    ).rows[0]?.valid ?? null;
-  /** Миграция таблиц — отдельным запуском: дальше пишущий держатель держит уже существующую таблицу. */
-  const withTable = async (client: Client, ...later: Array<typeof CIC>): Promise<void> => {
-    state.folder = writeMigrations([TABLE]);
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    state.folder = writeMigrations([TABLE, ...later]);
-  };
-  const waitingOn = (client: Client, prefix: string) => async (): Promise<boolean> =>
-    (
-      await client.query(
-        "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND query LIKE $1 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
-        [`%${prefix}%`],
-      )
-    ).rows.length > 0;
-
-  it('писатель держит таблицу, CIC отказал по потолку, повтор включён — отказ с INVALID в тексте, в журнал не записано', async () => {
-    const client = await connect();
-    await withTable(client, CIC);
-    const holder = await connect();
-    await holder.query('BEGIN');
-    await holder.query("INSERT INTO big VALUES (0, 'держатель')");
-    try {
-      const failure = await runMigrations(client, {
-        lockKey: 'k',
-        migrationsFolder: state.folder,
-        log,
-        lockTimeoutMs: 300,
-        noTransactionLockTimeoutMs: 300,
-        lockTimeoutRetry: { attempts: 3, backoffMs: 10 },
-      }).catch((error: unknown) => error as Error);
-      // Прежде: попытка 2 с IF NOT EXISTS пропускала INVALID — «миграции применены».
-      expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toContain('оставлены INVALID-индексы: public.big_name_idx');
-      expect((failure as Error).message).toContain('DROP INDEX CONCURRENTLY "public"."big_name_idx"');
-      expect((failure as Error).message).toContain('вне транзакции');
-      expect(await journalTags(client)).toEqual([String(BASE)]);
-      expect(await indexValidity(client, 'big_name_idx')).toBe(false);
-      expect(state.lines.some((line) => line.includes('попытка 1 из 3'))).toBe(false);
-    } finally {
-      await holder.query('ROLLBACK');
-    }
-  });
-
-  it('cleanupInvalidIndexes: оставленный INVALID убран, повтор строит индекс целым и пишет журнал', async () => {
-    const client = await connect();
-    await withTable(client, CIC);
-    const holder = await connect();
-    await holder.query('BEGIN');
-    await holder.query("INSERT INTO big VALUES (0, 'держатель')");
-    const watcher = await connect();
-    let released: Promise<unknown> | undefined;
-    const release = (): Promise<unknown> => {
-      released ??= holder.query('COMMIT');
-      return released;
+    const journalTags = async (client: Client): Promise<string[]> =>
+      (
+        await client.query<{ created_at: string }>(
+          'SELECT created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at',
+        )
+      ).rows.map((row) => row.created_at);
+    const indexValidity = async (client: Client, name: string): Promise<boolean | null> =>
+      (
+        await client.query<{ valid: boolean }>(
+          'SELECT i.indisvalid AS valid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = $1',
+          [name],
+        )
+      ).rows[0]?.valid ?? null;
+    /** Table migration in a separate run: then the writing holder holds an already existing table. */
+    const withTable = async (client: Client, ...later: Array<typeof CIC>): Promise<void> => {
+      state.folder = writeMigrations([TABLE]);
+      await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
+      state.folder = writeMigrations([TABLE, ...later]);
     };
-    const releaseOnCleanup = (line: string): void => {
-      log(line);
-      if (line.includes('убран INVALID-индекс')) {
-        void release();
+    const waitingOn = (client: Client, prefix: string) => async (): Promise<boolean> =>
+      (
+        await client.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND query LIKE $1 AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+          [`%${prefix}%`],
+        )
+      ).rows.length > 0;
+
+    it('a writer holds the table, CIC refused at the ceiling, repeat enabled: refusal with INVALID in the text, nothing in the journal', async () => {
+      const client = await connect();
+      await withTable(client, CIC);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query("INSERT INTO big VALUES (0, 'holder')");
+      try {
+        const failure = await runMigrations(client, {
+          lockKey: 'k',
+          migrationsFolder: state.folder,
+          log,
+          lockTimeoutMs: 300,
+          noTransactionLockTimeoutMs: 300,
+          lockTimeoutRetry: { attempts: 3, backoffMs: 10 },
+        }).catch((error: unknown) => error as Error);
+        // Before: attempt 2 with IF NOT EXISTS skipped the INVALID one, "migrations applied".
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toContain('INVALID indexes left: public.big_name_idx');
+        expect((failure as Error).message).toContain('DROP INDEX CONCURRENTLY "public"."big_name_idx"');
+        expect((failure as Error).message).toContain('outside a transaction');
+        expect(await journalTags(client)).toEqual([String(BASE)]);
+        expect(await indexValidity(client, 'big_name_idx')).toBe(false);
+        expect(state.lines.some((line) => line.includes('attempt 1 of 3'))).toBe(false);
+      } finally {
+        await holder.query('ROLLBACK');
       }
-    };
-    // Уборка (DROP INDEX CONCURRENTLY) ждёт того же писателя — он уходит, как только она его ждёт.
-    const dropWaits = waitingOn(watcher, 'DROP INDEX CONCURRENTLY');
-    const watching = waitUntil(
-      'уборка ждёт писателя',
-      async () => released !== undefined || (await dropWaits()),
-      4_000,
-    ).then(release, () => undefined);
-    const report = await runMigrations(client, {
-      lockKey: 'k',
-      migrationsFolder: state.folder,
-      log: releaseOnCleanup,
-      noTransactionLockTimeoutMs: 500,
-      lockTimeoutRetry: { attempts: 5, backoffMs: 100 },
-      cleanupInvalidIndexes: true,
     });
-    await release();
-    await watching;
-    expect(report.steps.map((step) => step.tags)).toEqual([['0001_idx']]);
-    expect(await indexValidity(client, 'big_name_idx')).toBe(true);
-    expect(await journalTags(client)).toEqual([String(BASE), String(BASE + 1000)]);
-    expect(
-      state.lines.filter((line) => line.includes('убран INVALID-индекс "public"."big_name_idx"')),
-    ).toHaveLength(1);
-    expect(
-      state.lines.some((line) => line.includes('попытка 1 из 5') && line.includes('вне транзакции')),
-    ).toBe(true);
-  });
 
-  it('свой потолок шага вне транзакции: писатель старше lockTimeoutMs — CIC ждёт его и проходит', async () => {
-    const client = await connect();
-    await withTable(client, CIC);
-    const holder = await connect();
-    await holder.query('BEGIN');
-    await holder.query("INSERT INTO big VALUES (0, 'держатель')");
-    const watcher = await connect();
-    // Писатель уходит через 600 мс после того, как CIC начал его ждать: втрое дольше lockTimeoutMs.
-    const released = waitUntil('CIC ждёт писателя', waitingOn(watcher, 'CREATE INDEX CONCURRENTLY'))
-      .then(() => new Promise((resolve) => setTimeout(resolve, 600)))
-      .finally(() => holder.query('COMMIT'));
-    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, lockTimeoutMs: 200 });
-    await released;
-    expect(await indexValidity(client, 'big_name_idx')).toBe(true);
-    // Потолок сессии после шага — снова lockTimeoutMs, и сброшен в конце.
-    expect((await client.query('SHOW lock_timeout')).rows[0].lock_timeout).toBe('0');
-  });
+    it('cleanupInvalidIndexes: the INVALID one left behind is removed, the repeat builds the index intact and writes the journal', async () => {
+      const client = await connect();
+      await withTable(client, CIC);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query("INSERT INTO big VALUES (0, 'holder')");
+      const watcher = await connect();
+      let released: Promise<unknown> | undefined;
+      const release = (): Promise<unknown> => {
+        released ??= holder.query('COMMIT');
+        return released;
+      };
+      const releaseOnCleanup = (line: string): void => {
+        log(line);
+        if (line.includes('removed INVALID index')) {
+          void release();
+        }
+      };
+      // The cleanup (DROP INDEX CONCURRENTLY) waits for the same writer; the writer leaves as soon as the cleanup waits for it.
+      const dropWaits = waitingOn(watcher, 'DROP INDEX CONCURRENTLY');
+      const watching = waitUntil(
+        'the cleanup waits for the writer',
+        async () => released !== undefined || (await dropWaits()),
+        4_000,
+      ).then(release, () => undefined);
+      const report = await runMigrations(client, {
+        lockKey: 'k',
+        migrationsFolder: state.folder,
+        log: releaseOnCleanup,
+        noTransactionLockTimeoutMs: 500,
+        lockTimeoutRetry: { attempts: 5, backoffMs: 100 },
+        cleanupInvalidIndexes: true,
+      });
+      await release();
+      await watching;
+      expect(report.steps.map((step) => step.tags)).toEqual([['0001_idx']]);
+      expect(await indexValidity(client, 'big_name_idx')).toBe(true);
+      expect(await journalTags(client)).toEqual([String(BASE), String(BASE + 1000)]);
+      expect(
+        state.lines.filter((line) => line.includes('removed INVALID index "public"."big_name_idx"')),
+      ).toHaveLength(1);
+      expect(
+        state.lines.some((line) => line.includes('attempt 1 of 5') && line.includes('outside a transaction')),
+      ).toBe(true);
+    });
 
-  it('держатель старого снимка (REPEATABLE READ) — CIC ждёт его под lock_timeout: под коротким потолком 55P03', async () => {
-    const client = await connect();
-    await withTable(client, CIC);
-    const holder = await connect();
-    await holder.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-    await holder.query('SELECT count(*) FROM dup');
-    try {
+    it('own ceiling of a step outside a transaction: a writer older than lockTimeoutMs, CIC waits for it and passes', async () => {
+      const client = await connect();
+      await withTable(client, CIC);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query("INSERT INTO big VALUES (0, 'holder')");
+      const watcher = await connect();
+      // The writer leaves 600 ms after CIC started waiting for it: three times longer than lockTimeoutMs.
+      const released = waitUntil('CIC waits for the writer', waitingOn(watcher, 'CREATE INDEX CONCURRENTLY'))
+        .then(() => new Promise((resolve) => setTimeout(resolve, 600)))
+        .finally(() => holder.query('COMMIT'));
+      await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log, lockTimeoutMs: 200 });
+      await released;
+      expect(await indexValidity(client, 'big_name_idx')).toBe(true);
+      // The session ceiling after the step is lockTimeoutMs again, and it is reset at the end.
+      expect((await client.query('SHOW lock_timeout')).rows[0].lock_timeout).toBe('0');
+    });
+
+    it('a holder of an old snapshot (REPEATABLE READ): CIC waits for it under lock_timeout, 55P03 under a short ceiling', async () => {
+      const client = await connect();
+      await withTable(client, CIC);
+      const holder = await connect();
+      await holder.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+      await holder.query('SELECT count(*) FROM dup');
+      try {
+        const failure = await runMigrations(client, {
+          lockKey: 'k',
+          migrationsFolder: state.folder,
+          log,
+          noTransactionLockTimeoutMs: 300,
+        }).catch((error: unknown) => error as Error);
+        expect((failure as Error).message).toContain('canceling statement due to lock timeout');
+        expect(await indexValidity(client, 'big_name_idx')).toBe(false);
+      } finally {
+        await holder.query('ROLLBACK');
+      }
+    });
+
+    it('an INVALID index with the same name appeared before the step: IF NOT EXISTS skipped it, nothing in the journal', async () => {
+      const client = await connect();
+      await withTable(client, CIC);
       const failure = await runMigrations(client, {
         lockKey: 'k',
         migrationsFolder: state.folder,
         log,
-        noTransactionLockTimeoutMs: 300,
-      }).catch((error: unknown) => error as Error);
-      expect((failure as Error).message).toContain('canceling statement due to lock timeout');
-      expect(await indexValidity(client, 'big_name_idx')).toBe(false);
-    } finally {
-      await holder.query('ROLLBACK');
-    }
-  });
-
-  it('INVALID с тем же именем появился до шага: IF NOT EXISTS его пропустил — в журнал не записано', async () => {
-    const client = await connect();
-    await withTable(client, CIC);
-    const failure = await runMigrations(client, {
-      lockKey: 'k',
-      migrationsFolder: state.folder,
-      log,
-      // После проверки до миграций: недостроенный индекс с именем из миграции (повтор, чужая операция).
-      beforeMigrate: async (session) => {
-        await session
-          .query('CREATE UNIQUE INDEX CONCURRENTLY big_name_idx ON big (name)')
-          .catch(() => undefined);
-      },
-    }).catch((error: unknown) => error as Error);
-    expect((failure as Error).message).toContain('в журнал не записана');
-    expect(await journalTags(client)).toEqual([String(BASE)]);
-  });
-
-  it('INVALID появился во время запуска, ожидали только транзакционные миграции — отказ проверкой ПОСЛЕ применения', async () => {
-    const client = await connect();
-    await withTable(client, COLUMN);
-    await expect(
-      runMigrations(client, {
-        lockKey: 'k',
-        migrationsFolder: state.folder,
-        log,
+        // After the pre-migration check: an unfinished index with the name from the migration (a repeat, someone else's operation).
         beforeMigrate: async (session) => {
           await session
-            .query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx ON dup (k)')
+            .query('CREATE UNIQUE INDEX CONCURRENTLY big_name_idx ON big (name)')
             .catch(() => undefined);
         },
-      }),
-    ).rejects.toThrow('INVALID-индексы в схеме public: dup_k_uidx');
-  });
+      }).catch((error: unknown) => error as Error);
+      expect((failure as Error).message).toContain('not recorded in the journal');
+      expect(await journalTags(client)).toEqual([String(BASE)]);
+    });
 
-  it('INVALID появился в паузе повтора — проверка перед повтором: миграция не применена', async () => {
-    const client = await connect();
-    await withTable(client, COLUMN);
-    const holder = await connect();
-    await holder.query('BEGIN');
-    await holder.query('LOCK TABLE big IN ACCESS SHARE MODE');
-    const breaker = await connect();
-    // Пауза повтора — ровно backoffMs: INVALID успевает появиться до проверки перед повтором.
-    jest.spyOn(Math, 'random').mockReturnValue(1);
-    let broke: Promise<unknown> | undefined;
-    const onLine = (line: string): void => {
-      log(line);
-      if (line.includes('попытка 1 из')) {
-        broke = breaker
-          .query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx ON dup (k)')
-          .catch(() => undefined)
-          .then(() => holder.query('ROLLBACK'));
-      }
-    };
-    const failure = await runMigrations(client, {
-      lockKey: 'k',
-      migrationsFolder: state.folder,
-      log: onLine,
-      lockTimeoutMs: 100,
-      lockTimeoutRetry: { attempts: 5, backoffMs: 1_000 },
-    }).catch((error: unknown) => error as Error);
-    await broke;
-    expect((failure as Error).message).toContain('dup_k_uidx');
-    const note = await client.query(
-      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'big' AND column_name = 'note'",
-    );
-    // Без проверки перед повтором ALTER прошёл бы, и отказ пришёл бы уже после применения.
-    expect(note.rows[0].n).toBe(0);
-  });
-});
+    it('an INVALID index appeared during the run, only transactional migrations were expected: refusal by the check AFTER applying', async () => {
+      const client = await connect();
+      await withTable(client, COLUMN);
+      await expect(
+        runMigrations(client, {
+          lockKey: 'k',
+          migrationsFolder: state.folder,
+          log,
+          beforeMigrate: async (session) => {
+            await session
+              .query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx ON dup (k)')
+              .catch(() => undefined);
+          },
+        }),
+      ).rejects.toThrow('INVALID indexes in schema public: dup_k_uidx');
+    });
+
+    it('an INVALID index appeared during the repeat pause: the check before the repeat, the migration is not applied', async () => {
+      const client = await connect();
+      await withTable(client, COLUMN);
+      const holder = await connect();
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE big IN ACCESS SHARE MODE');
+      const breaker = await connect();
+      // The repeat pause is exactly backoffMs: the INVALID index has time to appear before the check before the repeat.
+      jest.spyOn(Math, 'random').mockReturnValue(1);
+      let broke: Promise<unknown> | undefined;
+      const onLine = (line: string): void => {
+        log(line);
+        if (line.includes('attempt 1 of')) {
+          broke = breaker
+            .query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx ON dup (k)')
+            .catch(() => undefined)
+            .then(() => holder.query('ROLLBACK'));
+        }
+      };
+      const failure = await runMigrations(client, {
+        lockKey: 'k',
+        migrationsFolder: state.folder,
+        log: onLine,
+        lockTimeoutMs: 100,
+        lockTimeoutRetry: { attempts: 5, backoffMs: 1_000 },
+      }).catch((error: unknown) => error as Error);
+      await broke;
+      expect((failure as Error).message).toContain('dup_k_uidx');
+      const note = await client.query(
+        "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'big' AND column_name = 'note'",
+      );
+      // Without the check before the repeat, ALTER would have passed, and the refusal would come only after applying.
+      expect(note.rows[0].n).toBe(0);
+    });
+  },
+);

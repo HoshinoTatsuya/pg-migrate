@@ -1,7 +1,7 @@
 import type { MigrationPhase } from './migration-phase.type';
 import type { StepKind } from './step-kind.type';
 
-/** Что заголовок файла миграции говорит о её применении. */
+/** What a migration file header says about how to apply it. */
 export interface MigrationDirectives {
   readonly kind: StepKind;
   readonly batchSize: number | undefined;

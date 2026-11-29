@@ -20,42 +20,42 @@ import type { MigrationReport } from './types/migration-report.type';
 import { withLostConnection } from './with-lost-connection';
 
 /**
- * Применяет миграции drizzle под advisory-локом.
+ * Applies drizzle migrations under an advisory lock.
  *
- * Клиент — одно соединение (не пул): лок сессионный, и проверки, хуки и сами
- * миграции обязаны идти в той же сессии, что его держит. Порядок:
- *  1. advisory-лок — второй запуск ждёт первого, а не применяет то же самое;
- *  2. `lock_timeout` — ПОСЛЕ лока: ждущий второй запуск таблиц не держит, и
- *     ограничивать его ожидание незачем (иначе он отказал бы, пока первый
- *     честно работает);
- *  3. отказ на INVALID-индексах и на миграции, которую drizzle молча
- *     пропустил бы (метка старше последней применённой), — до любых изменений;
- *  4. beforeMigrate (оставил транзакцию открытой или прерванной — отказ: шаги
- *     пошли бы внутри неё, а CREATE INDEX CONCURRENTLY — отказом 25001) →
- *     снова проверка пропусков (хук мог записать журнал) →
- *     миграции (повтор по 55P03 — с проверкой INVALID перед каждым) →
- *     проверка INVALID после → afterMigrate;
- *  5. в finally — RESET потолков и снятие лока: клиент может быть не
- *     последним пользователем сессии. Транзакцию, которую хук оставил
- *     прерванной или открытой, уборка сперва откатывает.
+ * The client is one connection (not a pool): the lock is per session, and the checks, the hooks and the
+ * migrations themselves must run in the same session that holds it. Order:
+ *  1. the advisory lock: a second run waits for the first instead of applying the same thing;
+ *  2. `lock_timeout` AFTER the lock: the waiting second run holds no tables, and
+ *     there is no reason to limit its wait (otherwise it would refuse while the first
+ *     one is honestly working);
+ *  3. refusal on INVALID indexes and on a migration drizzle would silently
+ *     skip (a timestamp older than the last applied one), before any change;
+ *  4. beforeMigrate (if it left a transaction open or aborted, a refusal: the steps
+ *     would run inside it, and CREATE INDEX CONCURRENTLY would fail with 25001) →
+ *     the skip check again (the hook may have written the journal) →
+ *     migrations (a 55P03 repeat, with an INVALID check before each one) →
+ *     INVALID check after → afterMigrate;
+ *  5. in finally, RESET of the ceilings and the lock release: the client may not be the
+ *     last user of the session. A transaction the hook left
+ *     aborted or open is rolled back by the cleanup first.
  *
- * На время запуска на клиенте стоит обработчик `'error'`: разрыв сессии
- * сервером без активного запроса (pg_terminate_backend, рестарт, failover)
- * без слушателя — падение процесса. Причина разрыва — строкой в отказе.
+ * For the duration of the run the client has an `'error'` handler: the server closing the session
+ * while no query is active (pg_terminate_backend, restart, failover)
+ * without a listener crashes the process. The cause of the disconnect is a line in the refusal.
  *
- * Возвращает отчёт: шаги с длительностью и миграции, отложенные до фазы contract.
+ * Returns a report: the steps with their duration and the migrations deferred until phase contract.
  */
 export async function runMigrations(client: Client, options: MigrateOptions): Promise<MigrationReport> {
   const settings = resolveMigrateSettings(options);
   const startedAt = performance.now();
   if (settings.schema !== MIGRATE_DEFAULTS.SCHEMA && options.migrationsSchema === undefined) {
-    // `schema` журнал не переносит: перенос молча сменил бы журнал у тех, кто
-    // уже задал схему, и drizzle применил бы все миграции заново к пустому.
-    // Журнал по умолчанию общий у всех сервисов базы с журналом по умолчанию,
-    // а drizzle пропускает миграцию старше последней записи журнала — чужой.
+    // `schema` does not move the journal: moving would silently change the journal for those who
+    // have already set the schema, and drizzle would apply all migrations again to an empty one.
+    // The default journal is shared by all services of the database with the default journal,
+    // and drizzle skips a migration older than the last journal entry, even someone else's.
     options.log(
-      `схема ${settings.schema}, а журнал миграций — ${settings.journal.schema}.${settings.journal.table} ` +
-        '(по умолчанию drizzle, общий для сервисов базы); свой журнал — опция migrationsSchema',
+      `schema ${settings.schema}, but the migration journal is ${settings.journal.schema}.${settings.journal.table} ` +
+        '(drizzle default, shared by the services of the database); a separate journal is the migrationsSchema option',
     );
   }
   options.signal?.throwIfAborted();
@@ -63,7 +63,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
   const onError = (error: Error): void => {
     if (lost === undefined) {
       lost = error;
-      options.log(`соединение мигратора разорвано: ${error.message}`);
+      options.log(`migrator connection closed: ${error.message}`);
     }
   };
   client.on('error', onError);
@@ -72,12 +72,12 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
     let report: MigrationReport;
     try {
       await refuseLockHeldElsewhere(client, options.lockKey, settings.hash);
-      // SET параметров не принимает; set_config — тот же параметр сессии.
+      // SET does not accept parameters; set_config sets the same session parameter.
       for (const [name, value] of settings.sessionSettings) {
         await client.query('SELECT set_config($1, $2, false)', [name, `${value}ms`]);
       }
-      // Строка об обрубке — одна за прогон: проверки до, между повторами и после
-      // видят тот же обрубок, и без учёта он печатался по разу на каждую.
+      // The leftover line is once per run: the checks before, between repeats and after
+      // see the same leftover, and without tracking it was printed once for each.
       const announced = new Set<string>();
       const announceOnce = (line: string): void => {
         if (!announced.has(line)) {
@@ -95,7 +95,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
       await options.beforeMigrate?.(client);
       await refuseOpenTransaction(client, 'beforeMigrate');
       options.signal?.throwIfAborted();
-      // Хук (пометка базовой миграции) пишет в журнал: пропуск мог появиться после первой проверки.
+      // The hook (marking the base migration) writes to the journal: a skip may have appeared after the first check.
       await refuseSkippedMigrations(client, options.log, options.migrationsFolder, settings.journal);
       let applied: Awaited<ReturnType<typeof applyMigrations>> | undefined;
       for (let attempt = 1; applied === undefined; attempt += 1) {
@@ -114,10 +114,10 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
           });
         } catch (error) {
           const step = error instanceof MigrationStepError ? error : undefined;
-          // Шаг вне транзакции оставил INVALID-индекс: повтор с IF NOT EXISTS
-          // пропустил бы его и записал миграцию применённой.
+          // A step outside a transaction left an INVALID index: a repeat with IF NOT EXISTS
+          // would skip it and record the migration as applied.
           const leftInvalid = (step?.leftInvalidIndexes.length ?? 0) > 0;
-          // Свой потолок — только у шага вне транзакции; порционный идёт под общим.
+          // Only a step outside a transaction has its own ceiling; a batched one runs under the common one.
           const waitedMs =
             step?.kind === STEP_KIND.noTransaction
               ? settings.noTransactionLockTimeoutMs
@@ -128,24 +128,24 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
           const pause = retryPauseMs(attempt, settings.backoffMs, Math.random);
           const outside = step !== undefined && step.kind !== STEP_KIND.transaction;
           options.log(
-            `миграция ${step?.tags.join(', ') ?? ''} ждала блокировку дольше ` +
-              `${waitedMs} мс ` +
-              `(попытка ${attempt} из ${settings.attempts}) — ` +
+            `migration ${step?.tags.join(', ') ?? ''} waited for a lock longer than ` +
+              `${waitedMs} ms ` +
+              `(attempt ${attempt} of ${settings.attempts}) — ` +
               (outside
-                ? 'шаг вне транзакции: операторы до отказа остались применёнными, в журнал не записана, ' +
-                  'INVALID-индексов не осталось'
-                : 'её транзакция откачена целиком') +
-              `, повтор через ${Math.round(pause)} мс`,
+                ? 'step outside a transaction: the statements before the failure stay applied, not recorded in the journal, ' +
+                  'no INVALID indexes left'
+                : 'its transaction was rolled back entirely') +
+              `, repeating in ${Math.round(pause)} ms`,
           );
           await abortableDelay(pause, options.signal);
-          // Перед повтором — снова INVALID: повтор с IF NOT EXISTS пропустил бы недостроенный индекс.
+          // INVALID again before the repeat: a repeat with IF NOT EXISTS would skip an unfinished index.
           await refuseInvalid();
         }
       }
-      // И после: тех же схем, что до. Миграция записана применённой — индекс обязан быть целым.
+      // And after: the same schemas as before. The migration is recorded as applied: the index must be intact.
       await refuseInvalid();
       await options.afterMigrate?.(client);
-      options.log('миграции применены');
+      options.log('migrations applied');
       report = {
         steps: applied.steps,
         deferred: applied.deferred,

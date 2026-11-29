@@ -1,4 +1,4 @@
-/** Расхождение живой базы со снимком drizzle-kit. */
+/** A drift between the live database and the drizzle-kit snapshot. */
 export interface SchemaDrift {
   readonly kind:
     | 'missing-table'
@@ -15,11 +15,11 @@ export interface SchemaDrift {
     | 'missing-constraint'
     | 'extra-constraint';
   /**
-   * `схема.таблица`, `схема.таблица.колонка`, `схема.индекс`, ограничение —
-   * `схема.таблица.имя` или `схема.таблица PRIMARY KEY (колонки)`.
+   * `schema.table`, `schema.table.column`, `schema.index`; a constraint is
+   * `schema.table.name` or `schema.table PRIMARY KEY (columns)`.
    */
   readonly object: string;
-  /** Что в снимке и что в базе — для типа, NOT NULL, DEFAULT, уникальности; вид ограничения. */
+  /** What the snapshot has and what the database has: for type, NOT NULL, DEFAULT, uniqueness; the constraint kind. */
   readonly expected?: string;
   readonly actual?: string;
 }

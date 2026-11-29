@@ -36,7 +36,7 @@ const COLUMN = {
   statements: ['ALTER TABLE items ADD COLUMN extra integer'],
 };
 
-/** Снимок drizzle-kit (version 7) последней миграции — как его пишет drizzle-kit. */
+/** drizzle-kit snapshot (version 7) of the last migration, as drizzle-kit writes it. */
 const SNAPSHOT = {
   id: 'x',
   prevId: 'y',
@@ -95,10 +95,10 @@ const SNAPSHOT = {
   _meta: { columns: {}, schemas: {}, tables: {} },
 };
 
-describeDb('план, сверка схемы, многосхемный запуск [нужен PG_TEST_URL]', () => {
+describeDb('plan, schema drift, multi-schema run [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
 
-  it('план: шаги, вид, блокировки операторов — и ничего не применено', async () => {
+  it('plan: steps, kind, statement locks, and nothing applied', async () => {
     state.folder = writeMigrations([TABLE, CIC, COLUMN]);
     const client = await connect();
     const plan = await planMigrations(client, { migrationsFolder: state.folder });
@@ -111,11 +111,9 @@ describeDb('план, сверка схемы, многосхемный запу
       plan.steps.flatMap((step) => step.migrations.flatMap((m) => m.statements.map((s) => s.lock.mode))),
     ).toEqual(['—', 'SHARE', 'SHARE UPDATE EXCLUSIVE', 'ACCESS EXCLUSIVE']);
     const lines = formatMigrationPlan(plan);
-    expect(lines[0]).toBe('шаг 1 (transaction): 0000_items');
+    expect(lines[0]).toBe('step 1 (transaction): 0000_items');
     expect(
-      lines.some(
-        (line) => line.includes('CREATE INDEX items_name_idx') && line.includes('останавливает запись'),
-      ),
+      lines.some((line) => line.includes('CREATE INDEX items_name_idx') && line.includes('blocks writes')),
     ).toBe(true);
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
     expect(
@@ -123,17 +121,17 @@ describeDb('план, сверка схемы, многосхемный запу
     ).toBeNull();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     expect(formatMigrationPlan(await planMigrations(client, { migrationsFolder: state.folder }))).toEqual([
-      'применять нечего',
+      'nothing to apply',
     ]);
   });
 
-  it('сверка со снимком: после миграций расхождений нет; ручные правки — каждая названа', async () => {
+  it('drift against the snapshot: no drift after migrations; manual changes are each named', async () => {
     state.folder = writeMigrations([TABLE, CIC, COLUMN]);
     writeFileSync(join(state.folder, 'meta', '0002_snapshot.json'), JSON.stringify(SNAPSHOT));
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     expect(await detectSchemaDrift(client, { migrationsFolder: state.folder })).toEqual([]);
-    // Ручные правки на проде мимо миграций.
+    // Manual changes in production bypassing migrations.
     await client.query('ALTER TABLE items ADD COLUMN hotfix text');
     await client.query('ALTER TABLE items ALTER COLUMN name DROP NOT NULL');
     await client.query('ALTER TABLE items ALTER COLUMN status DROP DEFAULT');
@@ -150,7 +148,7 @@ describeDb('план, сверка схемы, многосхемный запу
             kind: 'column-default',
             object: 'public.items.status',
             expected: 'DEFAULT',
-            actual: 'без DEFAULT',
+            actual: 'no DEFAULT',
           },
           { kind: 'column-type', object: 'public.items.extra', expected: 'integer', actual: 'bigint' },
           { kind: 'extra-column', object: 'public.items.hotfix' },
@@ -166,7 +164,7 @@ describeDb('план, сверка схемы, многосхемный запу
     ).toHaveLength(6);
   });
 
-  it('многосхемный: одни миграции в каждой схеме со своим журналом; отказ — отчёт по каждой', async () => {
+  it('multi-schema: the same migrations in every schema with its own journal; a failure gives a report for each', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE notes (id integer)'] },
       {
@@ -200,7 +198,7 @@ describeDb('план, сверка схемы, многосхемный запу
     }
     expect((await client.query("SELECT to_regclass('public.notes') AS t")).rows[0].t).toBeNull();
     expect((await client.query('SHOW search_path')).rows[0].search_path).toBe('"$user", public');
-    // В tenant_c таблица уже есть — первая миграция падает, tenant_d не начинается.
+    // The table already exists in tenant_c: the first migration fails, tenant_d does not start.
     await client.query('CREATE SCHEMA tenant_c');
     await client.query('CREATE TABLE tenant_c.notes (id integer)');
     const failure = await runMigrationsForSchemas(client, {

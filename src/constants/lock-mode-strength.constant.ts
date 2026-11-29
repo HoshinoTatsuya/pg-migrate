@@ -1,4 +1,4 @@
-/** Режимы табличных блокировок Postgres от слабого к сильному: составной оператор берёт сильнейший. */
+/** Postgres table lock modes from weakest to strongest: a compound statement takes the strongest. */
 export const LOCK_MODE_STRENGTH: readonly string[] = Object.freeze([
   'ACCESS SHARE',
   'ROW SHARE',

@@ -1,2 +1,2 @@
-/** Имена, которые оставляет упавшая пересборка `*_CONCURRENTLY` (`_ccnew`, `_ccold`): мусор рядом с целым индексом. */
+/** Names left by a failed `*_CONCURRENTLY` rebuild (`_ccnew`, `_ccold`): garbage next to an intact index. */
 export const LEFTOVER_INDEX_NAME = /_cc(new|old)\d*$/;

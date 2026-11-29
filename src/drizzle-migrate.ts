@@ -5,12 +5,12 @@ import type { Client } from 'pg';
 import type { JournalLocation } from './types/journal-location.type';
 
 /**
- * Транзакция drizzle над заданными миграциями — тем же `dialect.migrate`, что
- * зовёт `migrate` drizzle (он лишь читает каталог и передаёт ВСЕ миграции):
- * журнал, хэши и правило «новее последней записи» — drizzle. Список миграций
- * передаётся прямо, без временной копии каталога: временный каталог требовал
- * записываемого tmpdir, а `readOnlyRootFilesystem` пода ронял ровно деплой с
- * миграцией вне транзакции. Пустой список заводит схему и таблицу журнала.
+ * A drizzle transaction over the given migrations, with the same `dialect.migrate` that
+ * drizzle's `migrate` calls (it only reads the folder and passes ALL migrations):
+ * the journal, the hashes and the "newer than the last entry" rule are drizzle's. The migration list
+ * is passed directly, without a temporary copy of the folder: the temporary folder required
+ * a writable tmpdir, and a pod's `readOnlyRootFilesystem` broke exactly the deploy with
+ * a migration outside a transaction. An empty list creates the journal schema and table.
  */
 export async function drizzleMigrate(
   client: Client,

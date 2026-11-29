@@ -1,9 +1,9 @@
 import type { MigrateOptions } from './migrate-options.type';
 
-/** Опции многосхемного запуска: те же, что у `runMigrations`, кроме схемы и журнала — они у каждой схемы свои. */
+/** Multi-schema run options: the same as `runMigrations`, except schema and journal, which each schema has its own. */
 export interface MultiSchemaOptions extends Omit<MigrateOptions, 'schema' | 'migrationsSchema'> {
-  /** Схемы (по схеме на арендатора); каждая — свой журнал в ней же и свой `search_path`. */
+  /** Schemas (one per tenant); each has its own journal inside it and its own `search_path`. */
   readonly schemas: readonly string[];
-  /** Продолжать со следующей схемы после отказа (по умолчанию — остановиться на первом). */
+  /** Continue with the next schema after a failure (default: stop at the first one). */
   readonly continueOnError?: boolean;
 }

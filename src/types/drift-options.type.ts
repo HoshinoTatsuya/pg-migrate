@@ -1,16 +1,16 @@
-/** Опции сверки схемы. */
+/** Schema drift check options. */
 export interface DriftOptions {
-  /** Каталог миграций drizzle-kit: `meta/_journal.json` и `meta/<idx>_snapshot.json`. */
+  /** drizzle-kit migrations folder: `meta/_journal.json` and `meta/<idx>_snapshot.json`. */
   readonly migrationsFolder: string;
   /**
-   * Схема таблиц снимка, записанных без схемы (`schema: ""`), — по умолчанию
-   * `public`. Для схемы арендатора (`runMigrationsForSchemas`) — её имя, а
-   * журнал — `migrationsSchema` той же схемы.
+   * Schema for snapshot tables recorded without a schema (`schema: ""`); default
+   * `public`. For a tenant schema (`runMigrationsForSchemas`), its name, and
+   * the journal is `migrationsSchema` of the same schema.
    */
   readonly schema?: string;
-  /** Таблицы `схема.таблица`, которых в снимке нет законно (чужие, служебные). */
+  /** Tables `schema.table` legitimately absent from the snapshot (foreign, internal). */
   readonly ignoreTables?: readonly string[];
-  /** Журнал миграций — служебная таблица, лишней не считается (по умолчанию `drizzle.__drizzle_migrations`). */
+  /** The migration journal is an internal table and is not counted as extra (default `drizzle.__drizzle_migrations`). */
   readonly migrationsSchema?: string;
   readonly migrationsTable?: string;
 }

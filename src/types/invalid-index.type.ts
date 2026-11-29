@@ -1,4 +1,4 @@
-/** INVALID-индекс: схема, имя и таблица. */
+/** An INVALID index: schema, name and table. */
 export interface InvalidIndex {
   readonly schema: string;
   readonly index: string;

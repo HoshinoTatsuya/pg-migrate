@@ -11,19 +11,19 @@ import type { PendingMigration } from './types/pending-migration.type';
 import type { StepContext } from './types/step-context.type';
 
 /**
- * Миграция ВНЕ транзакции: оператор за оператором в автокоммите, затем
- * запись в журнал.
+ * A migration OUTSIDE a transaction: statement by statement in autocommit, then
+ * the journal entry.
  *
- *  - Свой `lock_timeout`: `CREATE INDEX CONCURRENTLY` ждёт конца каждой
- *    транзакции, пишущей в таблицу или держащей старый снимок. Под общим
- *    потолком (5 с) он отказывал при любом писателе старше и оставлял
- *    INVALID-индекс; его ожидание запись не блокирует.
- *  - Перед записью в журнал — проверка INVALID: `IF NOT EXISTS` пропускает
- *    индекс с таким именем, даже недостроенный, и миграция записалась бы
- *    «применённой» с INVALID-индексом.
- *  - Отказ: INVALID-индексы, которых до шага не было, — в ошибке шага (повтор
- *    по ним невозможен), а с `cleanupInvalidIndexes` — убираются
- *    `DROP INDEX CONCURRENTLY`, и повтор строит их заново.
+ *  - Its own `lock_timeout`: `CREATE INDEX CONCURRENTLY` waits for the end of every
+ *    transaction that writes to the table or holds an old snapshot. Under the common
+ *    ceiling (5 s) it refused on any older writer and left an
+ *    INVALID index; its waiting does not block writes.
+ *  - Before the journal entry, an INVALID check: `IF NOT EXISTS` skips
+ *    an index with that name even if unfinished, and the migration would be recorded
+ *    as "applied" with an INVALID index.
+ *  - Failure: INVALID indexes that did not exist before the step go into the step error (a repeat
+ *    is impossible because of them), and with `cleanupInvalidIndexes` they are removed with
+ *    `DROP INDEX CONCURRENTLY`, and the repeat builds them again.
  */
 export async function runNoTransactionStep(
   client: Client,
@@ -50,8 +50,8 @@ export async function runNoTransactionStep(
   let outcome: MigrationStepError | undefined;
   try {
     if (failure !== undefined) {
-      // Каталог не прочитан (обрыв, таймаут) — оставленные индексы неизвестны:
-      // повтор всё равно идёт только после проверки INVALID (runMigrations).
+      // The catalog was not read (disconnect, timeout): the indexes left behind are unknown;
+      // a repeat still happens only after the INVALID check (runMigrations).
       let left = await fresh().catch(() => [] as InvalidIndex[]);
       if (context.cleanupInvalidIndexes && left.length > 0) {
         for (const index of left) {
@@ -59,24 +59,24 @@ export async function runNoTransactionStep(
           try {
             await client.query(`DROP INDEX CONCURRENTLY IF EXISTS ${qualified}`);
             context.log(
-              `миграция ${migration.tag}: убран INVALID-индекс ${qualified}, оставленный отказом шага вне транзакции`,
+              `migration ${migration.tag}: removed INVALID index ${qualified} left by a failure of a step outside a transaction`,
             );
           } catch (cleanup) {
-            // Уборка не прошла — индекс остаётся в отказе шага (с тегом), а не
-            // подменяет его сырой ошибкой DROP.
+            // The cleanup failed: the index stays in the step failure (with the tag) instead of
+            // being replaced by the raw DROP error.
             context.log(
-              `миграция ${migration.tag}: INVALID-индекс ${qualified} не убран — ` +
+              `migration ${migration.tag}: INVALID index ${qualified} not removed — ` +
                 `${cleanup instanceof Error ? cleanup.message : String(cleanup)}`,
             );
           }
         }
-        // Не прочитали заново — остаются те, что знали: «пусто» значило бы «убраны».
+        // Not read again: the known ones stay; "empty" would mean "removed".
         left = await fresh().catch(() => left);
       }
       outcome = new MigrationStepError([migration.tag], migration.directives.kind, failure, left);
     } else {
-      // Все INVALID схем, а не только новые: IF NOT EXISTS пропускает и
-      // недостроенный индекс, оставшийся от прошлой попытки или чужой операции.
+      // All INVALID indexes of the schemas, not only new ones: IF NOT EXISTS also skips
+      // an unfinished index left over from a previous attempt or from someone else's operation.
       const left = (await listInvalidIndexes(client, context.invalidIndexSchemas)).filter(
         (index) => !LEFTOVER_INDEX_NAME.test(index.index),
       );
@@ -85,20 +85,20 @@ export async function runNoTransactionStep(
           [migration.tag],
           migration.directives.kind,
           new Error(
-            `после операторов остались INVALID-индексы ${left.map(key).join(', ')} — в журнал не записана: ` +
-              'IF NOT EXISTS пропустил недостроенный индекс с тем же именем',
+            `INVALID indexes ${left.map(key).join(', ')} remained after the statements — not recorded in the journal: ` +
+              'IF NOT EXISTS skipped an unfinished index with the same name',
           ),
           left,
         );
       }
     }
   } finally {
-    // Потолок сессии — обратно, даже после отказа: следующие шаги транзакционные.
+    // The session ceiling goes back even after a failure: the following steps are transactional.
     try {
       await setLockTimeout(client, context.lockTimeoutMs);
     } catch (restore) {
       if (failure === undefined && outcome === undefined) {
-        // biome-ignore lint/correctness/noUnsafeFinally: отказ восстановления — единственная ошибка шага
+        // biome-ignore lint/correctness/noUnsafeFinally: a restore failure is the step's only error
         throw restore;
       }
     }

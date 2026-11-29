@@ -1,4 +1,4 @@
-/** Снимок drizzle-kit (postgresql, version 5–7) — то, что читает сверка. */
+/** drizzle-kit snapshot (postgresql, version 5–7): what the drift check reads. */
 export interface DrizzleSnapshot {
   readonly tables: Record<
     string,
@@ -13,7 +13,7 @@ export interface DrizzleSnapshot {
           readonly notNull?: boolean;
           readonly default?: unknown;
           readonly primaryKey?: boolean;
-          /** Ранние версии снимка: UNIQUE колонки — на самой колонке, а не в `uniqueConstraints`. */
+          /** Early snapshot versions: a column UNIQUE is on the column itself, not in `uniqueConstraints`. */
           readonly isUnique?: boolean;
           readonly uniqueName?: string;
         }

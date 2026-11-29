@@ -1,6 +1,6 @@
 import type { MigrationReport } from './migration-report.type';
 
-/** Итог миграций одной схемы многосхемного запуска. */
+/** Migration result of one schema in a multi-schema run. */
 export interface SchemaRunReport {
   readonly schema: string;
   readonly status: 'applied' | 'failed' | 'not-started';

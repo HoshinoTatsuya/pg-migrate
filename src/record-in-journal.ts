@@ -4,7 +4,7 @@ import type { Client } from 'pg';
 import { quoteIdent } from './quote-ident';
 import type { JournalLocation } from './types/journal-location.type';
 
-/** Запись миграции в журнал drizzle — тот же хэш и метка, что записал бы drizzle. */
+/** Records a migration in the drizzle journal with the same hash and timestamp drizzle would record. */
 export async function recordInJournal(
   client: Client,
   journal: JournalLocation,

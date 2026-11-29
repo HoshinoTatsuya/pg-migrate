@@ -6,13 +6,13 @@ import type { JournalFile } from './types/journal-file.type';
 import type { JournalLocation } from './types/journal-location.type';
 
 /**
- * Номер снимка, с которым сверять базу: последней миграции каталога, ПРИМЕНЁННОЙ
- * в базе (по хэшу в журнале), а не последней записи `_journal.json`. После фазы
- * `expand` contract-миграции ещё не применены, и снимок последней записи описывал
- * бы схему, которой в базе нет. Журнала в базе нет — последняя запись (сверка
- * громко покажет, что не применено ничего); журнал есть, а ни одной миграции
- * каталога в нём нет — отказ: сверять не с чем, и пустой ответ значил бы
- * «расхождений нет».
+ * The number of the snapshot to compare the database with: the last migration of the folder APPLIED
+ * in the database (by hash in the journal), not the last entry of `_journal.json`. After phase
+ * `expand` the contract migrations are not applied yet, and the snapshot of the last entry would describe
+ * a schema the database does not have. No journal in the database: the last entry (the check
+ * will loudly show that nothing is applied); a journal exists but has not a single migration
+ * of the folder: a refusal, there is nothing to compare with, and an empty answer would mean
+ * "no drift".
  */
 export async function snapshotEntry(
   client: Client,
@@ -41,7 +41,7 @@ export async function snapshotEntry(
     }
   }
   throw new Error(
-    `detectSchemaDrift: в журнале ${qualified} нет ни одной миграции каталога ${migrationsFolder} — сверять ` +
-      'базу не с чем (миграции этого каталога не применялись или журнал другой: migrationsSchema/migrationsTable)',
+    `detectSchemaDrift: the journal ${qualified} has none of the folder migrations (${migrationsFolder}); there is nothing ` +
+      'to compare the database with (the migrations of this folder were never applied, or it is a different journal: migrationsSchema/migrationsTable)',
   );
 }

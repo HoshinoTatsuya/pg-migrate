@@ -7,9 +7,9 @@ import type { MigrationDirectives } from './types/migration-directives.type';
 import type { MigrationPhase } from './types/migration-phase.type';
 
 /**
- * Заголовок файла миграции: строки `-- pg-migrate:…` подряд с первой. Пустые
- * строки и обычные комментарии заголовок заканчивают. Незнакомая директива,
- * параметр или значение — отказ с именем файла.
+ * Migration file header: `-- pg-migrate:…` lines consecutive from the first one. Empty
+ * lines and ordinary comments end the header. An unknown directive,
+ * parameter or value is a refusal naming the file.
  */
 export function readDirectives(tag: string, text: string): MigrationDirectives {
   let kind: MigrationDirectives['kind'] = STEP_KIND.transaction;
@@ -17,7 +17,7 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
   let pauseMs: number | undefined;
   let phase: MigrationPhase | undefined;
   const fail = (line: string, why: string): never => {
-    throw new Error(`миграция ${tag}: «${line}» — ${why}`);
+    throw new Error(`migration ${tag}: "${line}" — ${why}`);
   };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
@@ -29,11 +29,11 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
       (name === MIGRATION_DIRECTIVE.noTransaction && kind === STEP_KIND.batched) ||
       (name === MIGRATION_DIRECTIVE.batched && kind === STEP_KIND.noTransaction)
     ) {
-      // Оба способа сразу: какой из них имелся в виду, заголовок не говорит.
+      // Both modes at once: the header does not say which one was meant.
       fail(
         line,
-        `${MIGRATION_DIRECTIVE.noTransaction} и ${MIGRATION_DIRECTIVE.batched} взаимоисключающие — ` +
-          'порционная миграция и так идёт вне транзакции, порция за порцией',
+        `${MIGRATION_DIRECTIVE.noTransaction} and ${MIGRATION_DIRECTIVE.batched} are mutually exclusive — ` +
+          'a batched migration already runs outside a transaction, batch by batch',
       );
     }
     if (name === MIGRATION_DIRECTIVE.noTransaction && params.length === 0) {
@@ -43,8 +43,8 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
     if (name === MIGRATION_DIRECTIVE.batched) {
       kind = STEP_KIND.batched;
       for (const param of params) {
-        // Значение — всё после первого `=` и только десятичные цифры: `batch=100=abc`,
-        // `pause=`, `batch=1e3`, `batch=0x10` — отказ, а не 100, 0, 1000, 16.
+        // The value is everything after the first `=` and only decimal digits: `batch=100=abc`,
+        // `pause=`, `batch=1e3`, `batch=0x10` are a refusal, not 100, 0, 1000, 16.
         const split = param.indexOf('=');
         const key = split === -1 ? param : param.slice(0, split);
         const text = split === -1 ? '' : param.slice(split + 1);
@@ -61,8 +61,8 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
         } else {
           fail(
             line,
-            `параметр «${param}»: batch — целое > 0, pause — целое от 0 до ${TIMER_LIMIT.MAX_DELAY_MS} (мс; больше ` +
-              'таймер Node превращает в 1 мс)',
+            `parameter "${param}": batch is an integer > 0, pause is an integer from 0 to ${TIMER_LIMIT.MAX_DELAY_MS} (ms; Node turns a larger ` +
+              'timer into 1 ms)',
           );
         }
       }
@@ -71,15 +71,15 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
     if (name.startsWith(`${MIGRATION_DIRECTIVE.phase}=`) && params.length === 0) {
       const value = name.slice(MIGRATION_DIRECTIVE.phase.length + 1);
       if (!Object.values(MIGRATION_PHASE).includes(value as MigrationPhase)) {
-        fail(line, `фаза — ${Object.values(MIGRATION_PHASE).join(' | ')}`);
+        fail(line, `phase must be ${Object.values(MIGRATION_PHASE).join(' | ')}`);
       }
       phase = value as MigrationPhase;
       continue;
     }
     fail(
       line,
-      `незнакомая директива; известны: ${MIGRATION_DIRECTIVE.noTransaction}, ` +
-        `${MIGRATION_DIRECTIVE.batched} [batch=N] [pause=мс], ${MIGRATION_DIRECTIVE.phase}=expand|contract`,
+      `unknown directive; known: ${MIGRATION_DIRECTIVE.noTransaction}, ` +
+        `${MIGRATION_DIRECTIVE.batched} [batch=N] [pause=ms], ${MIGRATION_DIRECTIVE.phase}=expand|contract`,
     );
   }
   if (kind === STEP_KIND.batched) {

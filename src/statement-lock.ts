@@ -1,6 +1,6 @@
 import type { StatementLock } from './types/statement-lock.type';
 
-/** Описание блокировки оператора — замороженным: правила общие для процесса. */
+/** A statement lock description, frozen: the rules are shared by the whole process. */
 export function statementLock(
   mode: string,
   blocksWrites: boolean,

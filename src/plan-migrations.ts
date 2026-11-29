@@ -8,11 +8,11 @@ import type { MigrationPlan } from './types/migration-plan.type';
 import type { PlanOptions } from './types/plan-options.type';
 
 /**
- * План без применения (`--plan` деплоя): какие миграции пойдут, какими шагами
- * (в транзакции, вне её, порциями), какие операторы какую блокировку берут и
- * что отложено до фазы contract. Только чтение журнала — без лока миграций и
- * без изменений; те же проверки нарезки, что у `runMigrations` (неупорядоченные
- * метки, порядок фаз), — отказом. Основа CI-проверки «опасная миграция».
+ * A plan without applying (`--plan` of a deploy): which migrations will run, in which steps
+ * (in a transaction, outside one, in batches), which statements take which lock, and
+ * what is deferred until phase contract. Only reads the journal: no migration lock and
+ * no changes; the same slicing checks as `runMigrations` (unordered
+ * timestamps, phase order) refuse. The basis of a CI "dangerous migration" check.
  */
 export async function planMigrations(client: Client, options: PlanOptions): Promise<MigrationPlan> {
   const journal = {

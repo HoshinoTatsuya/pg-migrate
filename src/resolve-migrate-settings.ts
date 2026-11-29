@@ -8,8 +8,8 @@ import type { MigrationPhase } from './types/migration-phase.type';
 import type { ResolvedMigrateSettings } from './types/resolved-migrate-settings.type';
 
 /**
- * Проверка опций `runMigrations` ДО лока и до любого запроса: неверное число
- * отказывает здесь с именем опции, а не посреди деплоя под локом.
+ * Checks the `runMigrations` options BEFORE the lock and before any query: a wrong number
+ * refuses here, naming the option, not in the middle of a deploy under the lock.
  */
 export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrateSettings {
   const lockTimeoutMs = postgresTimeoutMs(
@@ -21,28 +21,30 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
     options.noTransactionLockTimeoutMs ?? MIGRATE_DEFAULTS.NO_TRANSACTION_LOCK_TIMEOUT_MS,
   );
   if (typeof options.lockKey !== 'string' || options.lockKey.trim() === '') {
-    throw new Error('lockKey пуст: сервисы одной базы взяли бы один и тот же лок');
+    throw new Error('lockKey is empty: services of one database would take the same lock');
   }
   if (options.lockKey !== options.lockKey.trim()) {
-    // hashtext не обрезает пробелы: «k » и «k» — разные локи, и два запуска
-    // одного сервиса с разным написанием ключа мигрировали бы параллельно.
-    throw new Error(`lockKey с пробелами по краям («${options.lockKey}»): это другой лок, чем без них`);
+    // hashtext does not trim spaces: "k " and "k" are different locks, and two runs
+    // of one service with differently written keys would migrate in parallel.
+    throw new Error(
+      `lockKey with leading or trailing spaces ("${options.lockKey}"): that is a different lock than without them`,
+    );
   }
   const lockWaitMs = options.lockWaitMs ?? MIGRATE_DEFAULTS.LOCK_WAIT_MS;
   if (!Number.isInteger(lockWaitMs) || lockWaitMs <= 0) {
-    throw new Error(`lockWaitMs — целое больше нуля, получено ${lockWaitMs}`);
+    throw new Error(`lockWaitMs must be an integer greater than zero, got ${lockWaitMs}`);
   }
   const lockPollMs = options.lockPollMs ?? MIGRATE_DEFAULTS.LOCK_POLL_MS;
   if (!Number.isFinite(lockPollMs) || lockPollMs <= 0 || lockPollMs > TIMER_LIMIT.MAX_DELAY_MS) {
-    // NaN, 0, отрицательное и больше потолка таймера setTimeout превращает в
-    // 1 мс: ожидание занятого лока стало бы двумя запросами к базе в миллисекунду.
+    // setTimeout turns NaN, 0, a negative value and anything above the timer ceiling into
+    // 1 ms: waiting for a taken lock would become two database queries per millisecond.
     throw new Error(
-      `lockPollMs — число больше нуля и не больше ${TIMER_LIMIT.MAX_DELAY_MS}, получено ${lockPollMs}`,
+      `lockPollMs must be a number greater than zero and at most ${TIMER_LIMIT.MAX_DELAY_MS}, got ${lockPollMs}`,
     );
   }
   const hash = options.lockKeyHash ?? LOCK_KEY_HASH.hashtext;
   if (!Object.values(LOCK_KEY_HASH).includes(hash)) {
-    throw new Error(`lockKeyHash — ${Object.values(LOCK_KEY_HASH).join(' | ')}, получено ${String(hash)}`);
+    throw new Error(`lockKeyHash must be ${Object.values(LOCK_KEY_HASH).join(' | ')}, got ${String(hash)}`);
   }
   const sessionSettings: [string, number][] = [['lock_timeout', lockTimeoutMs]];
   for (const [name, value] of [
@@ -59,7 +61,7 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
     ['schema', options.schema],
   ] as const) {
     if (value !== undefined && value.trim() === '') {
-      throw new Error(`${name} пуст`);
+      throw new Error(`${name} is empty`);
     }
   }
   const retry = options.lockTimeoutRetry;
@@ -72,13 +74,13 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
       retry.backoffMs > TIMER_LIMIT.MAX_DELAY_MS)
   ) {
     throw new Error(
-      `lockTimeoutRetry — attempts целое ≥ 1, backoffMs от 0 до ${TIMER_LIMIT.MAX_DELAY_MS}, ` +
-        `получено ${JSON.stringify(retry)}`,
+      `lockTimeoutRetry: attempts must be an integer ≥ 1, backoffMs from 0 to ${TIMER_LIMIT.MAX_DELAY_MS}, ` +
+        `got ${JSON.stringify(retry)}`,
     );
   }
   for (const extra of options.invalidIndexSchemas ?? []) {
     if (extra.trim() === '') {
-      throw new Error('invalidIndexSchemas: пустое имя схемы');
+      throw new Error('invalidIndexSchemas: empty schema name');
     }
   }
   if (
@@ -86,12 +88,12 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
     !Object.values(MIGRATION_PHASE).includes(options.phase as MigrationPhase)
   ) {
     throw new Error(
-      `phase — ${Object.values(MIGRATION_PHASE).join(' | ')}, получено ${String(options.phase)}`,
+      `phase must be ${Object.values(MIGRATION_PHASE).join(' | ')}, got ${String(options.phase)}`,
     );
   }
   const slowMigrationMs = options.slowMigrationMs ?? MIGRATE_DEFAULTS.SLOW_MIGRATION_MS;
   if (!Number.isFinite(slowMigrationMs) || slowMigrationMs <= 0) {
-    throw new Error(`slowMigrationMs — число больше нуля, получено ${slowMigrationMs}`);
+    throw new Error(`slowMigrationMs must be a number greater than zero, got ${slowMigrationMs}`);
   }
   const schema = options.schema ?? MIGRATE_DEFAULTS.SCHEMA;
   const journal = {
@@ -106,8 +108,8 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
     sessionSettings,
     schema,
     journal,
-    // И схема журнала, если задана: её задают сервисы со своей схемой, и
-    // таблицы сервиса нередко лежат там же. Журнал при этом не переносится.
+    // And the journal schema, if set: services with their own schema set it, and
+    // the service tables often live there too. The journal is not moved by this.
     invalidIndexSchemas: [
       ...new Set([schema, options.migrationsSchema ?? schema, ...(options.invalidIndexSchemas ?? [])]),
     ],

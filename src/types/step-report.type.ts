@@ -1,11 +1,11 @@
 import type { StepKind } from './step-kind.type';
 
-/** Что сделал шаг и сколько длился. */
+/** What a step did and how long it took. */
 export interface StepReport {
   readonly tags: readonly string[];
   readonly kind: StepKind;
   readonly durationMs: number;
-  /** Для `batched` — строк затронуто и порций выполнено. */
+  /** For `batched`: rows affected and batches run. */
   readonly rows?: number;
   readonly batches?: number;
 }

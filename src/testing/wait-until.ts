@@ -1,6 +1,6 @@
 /**
- * Ждать, пока условие станет истинным (опрос), но не дольше `limitMs`: условие
- * не наступило — отказ с текстом, а не таймаут jest без причины.
+ * Wait until the condition becomes true (polling), but no longer than `limitMs`: if the condition
+ * did not happen, a refusal with a text, not a jest timeout without a reason.
  */
 export const waitUntil = async (
   what: string,
@@ -14,5 +14,5 @@ export const waitUntil = async (
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  throw new Error(`не дождались: ${what}`);
+  throw new Error(`gave up waiting: ${what}`);
 };

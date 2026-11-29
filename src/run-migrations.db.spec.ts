@@ -13,9 +13,9 @@ import { runMigrations } from './run-migrations';
 import { createTestDatabase, removeFolder, writeMigrations } from './testing/test-database';
 
 /**
- * На НАСТОЯЩЕМ Postgres: advisory-лок, lock_timeout и INVALID-индекс видны
- * только серверу. Адрес — PG_TEST_URL (`pnpm test` поднимает postgres:17 в
- * docker); без адреса набор пропускается, и jest-assert-no-skipped валит прогон.
+ * On a REAL Postgres: the advisory lock, lock_timeout and an INVALID index are visible
+ * only to the server. The URL is PG_TEST_URL (`pnpm test` starts postgres:17 in
+ * docker); without the URL the suite is skipped, and jest-assert-no-skipped fails the run.
  */
 const adminUrl = process.env.PG_TEST_URL;
 const describeDb = adminUrl ? describe : describe.skip;
@@ -29,7 +29,7 @@ const INIT = {
 };
 const ADD_COLUMN = { tag: '0001_add_column', statements: ['ALTER TABLE items ADD COLUMN note text'] };
 
-describeDb('runMigrations [нужен PG_TEST_URL]', () => {
+describeDb('runMigrations [needs PG_TEST_URL]', () => {
   let db: { url: string; drop(): Promise<void> };
   let folder = '';
   const clients: Client[] = [];
@@ -63,7 +63,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       ).rows[0].n,
     );
 
-  it('применяет миграции, повтор — без изменений; лок снят и lock_timeout сброшен', async () => {
+  it('applies migrations, a repeat changes nothing; the lock is released and lock_timeout reset', async () => {
     folder = writeMigrations([INIT, ADD_COLUMN]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'svc:schema-migrations', migrationsFolder: folder, log });
@@ -79,7 +79,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect((await client.query('SHOW lock_timeout')).rows[0].lock_timeout).toBe('0');
   });
 
-  it('два параллельных мигратора: оба успешны, каждая миграция применена ОДИН раз', async () => {
+  it('two parallel migrators: both succeed, every migration applied ONCE', async () => {
     folder = writeMigrations([INIT, ADD_COLUMN]);
     const [first, second] = [await connect(), await connect()];
     const options = { lockKey: 'svc:schema-migrations', migrationsFolder: folder, log };
@@ -90,9 +90,9 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect(Number(journal.rows[0].n)).toBe(2);
   });
 
-  // Без потолка мигратор ждал бы держателя бессрочно: тест упал бы по таймауту
-  // jest, а не замером стенных часов (на занятой машине такой замер флакает).
-  it('чужая транзакция держит таблицу — отказ по lock_timeout с подсказкой, а не вечное ожидание', async () => {
+  // Without a ceiling the migrator would wait for the holder indefinitely: the test would fail on the jest
+  // timeout, not on a wall-clock measurement (on a busy machine such a measurement is flaky).
+  it('another transaction holds the table: a lock_timeout refusal with a hint, not an endless wait', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
@@ -111,8 +111,8 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     await holder.query('ROLLBACK');
 
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain('дольше 300 мс');
-    // Отказ откатил миграцию целиком и не оставил ни лока, ни потолка в сессии.
+    expect((failure as Error).message).toContain('longer than 300 ms');
+    // The refusal rolled the migration back entirely and left neither the lock nor the ceiling in the session.
     const columns = await client.query(
       "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'items'",
     );
@@ -121,7 +121,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect((await client.query('SHOW lock_timeout')).rows[0].lock_timeout).toBe('0');
   });
 
-  it('второй мигратор ЖДЁТ первого дольше lock_timeout и не отказывает', async () => {
+  it('the second migrator WAITS for the first longer than lock_timeout and does not refuse', async () => {
     folder = writeMigrations([INIT]);
     const [first, second] = [await connect(), await connect()];
     await first.query("SELECT pg_advisory_lock(hashtext('k'))");
@@ -136,11 +136,11 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     await expect(waiting).resolves.toHaveProperty('deferred', []);
   });
 
-  it('INVALID-индекс — отказ ДО любых изменений; обрубок _ccnew — только строка в логе', async () => {
+  it('an INVALID index is a refusal BEFORE any change; a _ccnew leftover is only a log line', async () => {
     const client = await connect();
     await client.query('CREATE TABLE dup (k integer)');
     await client.query('INSERT INTO dup VALUES (1), (1)');
-    // Настоящий INVALID: CONCURRENTLY на дублях падает и оставляет индекс.
+    // A real INVALID index: CONCURRENTLY on duplicates fails and leaves the index.
     await client.query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx ON dup (k)').catch(() => undefined);
     await client.query('CREATE UNIQUE INDEX CONCURRENTLY dup_k_uidx_ccnew ON dup (k)').catch(() => undefined);
     const invalid = await client.query('SELECT count(*) AS n FROM pg_index WHERE NOT indisvalid');
@@ -148,8 +148,8 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
 
     folder = writeMigrations([INIT]);
     await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-      // Рецепт целиком: пересборка и как найти дубли, которые её не пускают.
-      /REINDEX INDEX CONCURRENTLY "public"\."dup_k_uidx"[\s\S]*сначала найти их с SET enable_indexscan = off/,
+      // The whole recipe: the rebuild and how to find the duplicates that block it.
+      /REINDEX INDEX CONCURRENTLY "public"\."dup_k_uidx"[\s\S]*find them first with SET enable_indexscan = off/,
     );
     const applied = await client.query("SELECT to_regclass('items') AS t");
     expect(applied.rows[0].t).toBeNull();
@@ -161,7 +161,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     ).resolves.toHaveProperty('deferred', []);
   });
 
-  it('обрубок _ccnew — строка один раз за прогон, если после применения ничего не изменилось', async () => {
+  it('a _ccnew leftover is one line per run if nothing changed after applying', async () => {
     const client = await connect();
     await client.query('CREATE TABLE dup (k integer)');
     await client.query('INSERT INTO dup VALUES (1), (1)');
@@ -174,16 +174,16 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     ).resolves.toHaveProperty('deferred', []);
     expect(leftoverLines()).toHaveLength(1);
 
-    // Применять нечего: проверки до и после видят тот же обрубок — строка та же, одна.
+    // Nothing to apply: the checks before and after see the same leftover; the line is the same, just one.
     lines.length = 0;
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log }),
     ).resolves.toHaveProperty('deferred', []);
     expect(leftoverLines()).toHaveLength(1);
-    expect(lines).toContain('миграции применены');
+    expect(lines).toContain('migrations applied');
   });
 
-  it('ошибка миграции несёт причину базы, а не только текст оператора', async () => {
+  it('a migration error carries the database cause, not only the statement text', async () => {
     folder = writeMigrations([
       {
         tag: '0000_bad',
@@ -194,16 +194,16 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     const failure = await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log }).catch(
       (e: unknown) => e as Error,
     );
-    expect((failure as Error).message).toMatch(/Миграции не применены: duplicate key/);
-    expect((failure as Error).message).toContain('подробности: Key (id)=(1) already exists');
+    expect((failure as Error).message).toMatch(/Migrations not applied: duplicate key/);
+    expect((failure as Error).message).toContain('detail: Key (id)=(1) already exists');
   });
 
   /**
-   * Держатель лока завис (сессия упавшего хоста): раньше второй запуск ждал
-   * бессрочно и молча. Теперь — строка с держателем в журнале и отказ по
-   * потолку с ним же.
+   * The lock holder hung (a session of a crashed host): before, the second run waited
+   * indefinitely and silently. Now there is a line with the holder in the log and a refusal at
+   * the ceiling naming it.
    */
-  it('лок миграций занят дольше потолка — отказ с держателем, пока ждём — строка с ним', async () => {
+  it('the migration lock is taken longer than the ceiling: refusal with the holder, a line with it while waiting', async () => {
     folder = writeMigrations([INIT]);
     const holder = await connect();
     await holder.query('SELECT pg_advisory_lock(hashtext($1))', ['k']);
@@ -218,21 +218,23 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       lockPollMs: 100,
     }).catch((e: unknown) => e as Error);
 
-    expect((failure as Error).message).toContain('занят дольше 600 мс');
+    expect((failure as Error).message).toContain('held longer than 600 ms');
     expect((failure as Error).message).toContain(`pid ${holderPid}`);
     expect(
-      lines.some((line) => line.startsWith('жду лок миграций «k»') && line.includes(`pid ${holderPid}`)),
+      lines.some(
+        (line) => line.startsWith('waiting for migration lock "k"') && line.includes(`pid ${holderPid}`),
+      ),
     ).toBe(true);
-    // Таблицы не созданы: мигратор не начинал работу без лока.
+    // No tables created: the migrator did not start working without the lock.
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
   });
 
   /**
-   * Обрыв соединения посреди миграции: уборка сессии в finally (RESET, unlock)
-   * тоже падает, и раньше наружу уходила её ошибка «not queryable» вместо
-   * причины отказа миграции (внешний аудит 13.11.2026).
+   * A connection break in the middle of a migration: the session cleanup in finally (RESET, unlock)
+   * fails too, and before, its "not queryable" error came out instead of
+   * the migration failure cause (external audit 13.11.2026).
    */
-  it('обрыв соединения посреди миграции — наружу причина миграции, а не отказ уборки', async () => {
+  it('a connection break in the middle of a migration: the migration cause comes out, not the cleanup failure', async () => {
     folder = writeMigrations([{ tag: '0000_slow', statements: ['SELECT pg_sleep(5)'] }]);
     const client = await connect();
     client.on('error', () => undefined);
@@ -246,17 +248,17 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       .catch((e: unknown) => e as Error)
       .finally(() => clearTimeout(killer));
 
-    expect((failure as Error).message).toMatch(/^Миграции не применены: /);
+    expect((failure as Error).message).toMatch(/^Migrations not applied: /);
     expect((failure as Error).message).not.toContain('not queryable');
   });
 
-  it('отмена во время ожидания лока — отказ с причиной отмены сразу, без миграций', async () => {
+  it('cancellation while waiting for the lock: refusal with the cancellation reason at once, no migrations', async () => {
     folder = writeMigrations([INIT]);
     const holder = await connect();
     await holder.query("SELECT pg_advisory_lock(hashtext('k'))");
     const client = await connect();
     const controller = new AbortController();
-    const reason = new Error('SIGTERM пода');
+    const reason = new Error('pod SIGTERM');
     setTimeout(() => controller.abort(reason), 300);
 
     const failure = await runMigrations(client, {
@@ -267,17 +269,17 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       signal: controller.signal,
     }).catch((e: unknown) => e);
 
-    // lockPollMs = минута: без прерываемой паузы отказ пришёл бы только по таймауту jest.
+    // lockPollMs = a minute: without an interruptible pause the refusal would come only at the jest timeout.
     expect(failure).toBe(reason);
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
-    expect(await advisoryLocks(client)).toBe(1); // только лок держателя
+    expect(await advisoryLocks(client)).toBe(1); // only the holder's lock
   });
 
-  it('уже отменённый сигнал — отказ до лока и до любых изменений', async () => {
+  it('an already cancelled signal: refusal before the lock and before any change', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     const controller = new AbortController();
-    controller.abort(new Error('отменено'));
+    controller.abort(new Error('cancelled'));
     const beforeMigrate = jest.fn(async () => undefined);
     await expect(
       runMigrations(client, {
@@ -287,14 +289,14 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         signal: controller.signal,
         beforeMigrate,
       }),
-    ).rejects.toThrow('отменено');
-    // Отказ ДО лока: ни проверок, ни хуков под ним.
+    ).rejects.toThrow('cancelled');
+    // Refusal BEFORE the lock: no checks, no hooks under it.
     expect(beforeMigrate).not.toHaveBeenCalled();
     expect(await advisoryLocks(client)).toBe(0);
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
   });
 
-  it('отмена в beforeMigrate — миграции не начинаются, лок снят', async () => {
+  it('cancellation in beforeMigrate: migrations do not start, the lock is released', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     const controller = new AbortController();
@@ -305,15 +307,15 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         log,
         signal: controller.signal,
         beforeMigrate: async () => {
-          controller.abort(new Error('дедлайн джобы'));
+          controller.abort(new Error('job deadline'));
         },
       }),
-    ).rejects.toThrow('дедлайн джобы');
+    ).rejects.toThrow('job deadline');
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
     expect(await advisoryLocks(client)).toBe(0);
   });
 
-  it('64-битный ключ: держатель того же ключа виден и не пускает, лок снят после', async () => {
+  it('64-bit key: a holder of the same key is visible and blocks, the lock is released afterwards', async () => {
     folder = writeMigrations([INIT]);
     const holder = await connect();
     await holder.query(`SELECT pg_advisory_lock(${LOCK_KEY_SQL.int8})`, ['k']);
@@ -336,21 +338,21 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect(await advisoryLocks(client)).toBe(0);
   });
 
-  it('64-битный ключ не совпадает с 32-битным того же текста: это другой лок', async () => {
+  it('the 64-bit key differs from the 32-bit one of the same text: it is a different lock', async () => {
     const client = await connect();
     const keys = await client.query<{ a: string; b: string }>(
       `SELECT (${LOCK_KEY_SQL.hashtext})::text AS a, (${LOCK_KEY_SQL.int8})::text AS b`,
       ['k'],
     );
     expect(keys.rows[0]?.a).not.toBe(keys.rows[0]?.b);
-    // Выход за 32 бита — иначе «64-битный» ключ ничего не добавлял бы.
+    // Beyond 32 bits: otherwise the "64-bit" key would add nothing.
     const wide = await client.query<{ n: string }>(
       `SELECT count(*) AS n FROM generate_series(1, 50) g WHERE abs((${LOCK_KEY_SQL.int8.replaceAll('$1', "('k' || g)")})) > 2147483647`,
     );
     expect(Number(wide.rows[0]?.n)).toBeGreaterThan(40);
   });
 
-  it('журнал миграций — в заданных схеме и таблице', async () => {
+  it('the migration journal is in the given schema and table', async () => {
     folder = writeMigrations([INIT, ADD_COLUMN]);
     const client = await connect();
     await runMigrations(client, {
@@ -366,7 +368,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     ).toBeNull();
   });
 
-  describe('0.4.0: миграция вне транзакции, лок не этой сессии, повтор 55P03, свои схемы', () => {
+  describe('0.4.0: a migration outside a transaction, a lock not held by this session, 55P03 repeat, own schemas', () => {
     const BASE = 1_700_000_000_000;
     const TABLE = { tag: '0000_t', when: BASE, statements: ['CREATE TABLE big (id integer, name text)'] };
     const CONCURRENT = {
@@ -389,7 +391,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         )
       ).rows;
 
-    it('помеченная миграция идёт вне транзакции: CONCURRENTLY проходит, журнал — те же хэши, что у drizzle', async () => {
+    it('a marked migration runs outside a transaction: CONCURRENTLY passes, the journal has the same hashes as drizzle', async () => {
       folder = writeMigrations([TABLE, CONCURRENT, COLUMN]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
@@ -410,13 +412,13 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         created_at: String(m.folderMillis),
       }));
       expect(await journalRows(client)).toEqual(expected);
-      // Повтор — ничего не применяет и не падает.
+      // A repeat applies nothing and does not fail.
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
       expect(await journalRows(client)).toHaveLength(3);
       expect(await advisoryLocks(client)).toBe(0);
     });
 
-    it('контроль: без пометки та же миграция падает — CONCURRENTLY в транзакции запрещён', async () => {
+    it('control: without the mark the same migration fails, CONCURRENTLY is forbidden in a transaction', async () => {
       const unmarked = {
         ...CONCURRENT,
         statements: ['CREATE INDEX CONCURRENTLY big_name_idx ON big (name)'],
@@ -428,7 +430,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       );
     });
 
-    it('отказ внутри помеченной: журнал без неё, следующие не применены, лок снят', async () => {
+    it('a failure inside a marked one: the journal without it, the following ones not applied, the lock released', async () => {
       const broken = {
         ...CONCURRENT,
         statements: [`${NO_TRANSACTION_MARKER}\nCREATE INDEX CONCURRENTLY nope ON missing (x)`],
@@ -436,7 +438,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       folder = writeMigrations([TABLE, broken, COLUMN]);
       const client = await connect();
       await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        'Миграции не применены',
+        'Migrations not applied',
       );
       expect(await journalRows(client)).toHaveLength(1);
       const note = await client.query(
@@ -446,11 +448,11 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       expect(await advisoryLocks(client)).toBe(0);
     });
 
-    it('лок взят не этой сессией (пулер в transaction mode) — отказ до миграций', async () => {
+    it('the lock is taken not by this session (a pooler in transaction mode): refusal before the migrations', async () => {
       folder = writeMigrations([TABLE]);
       const client = await connect();
       const other = await connect();
-      // Как пулер: запрос проверки уходит в ДРУГОЕ соединение сервера.
+      // Like a pooler: the check query goes to ANOTHER server connection.
       const pooled = new Proxy(client, {
         get(target, property) {
           if (property === 'query') {
@@ -464,13 +466,13 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         },
       });
       await expect(runMigrations(pooled, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        'не этой сессией',
+        'not by this session',
       );
       expect((await client.query("SELECT to_regclass('big') AS t")).rows[0].t).toBeNull();
       expect(await advisoryLocks(client)).toBe(0);
     });
 
-    it('lockTimeoutRetry: чужая транзакция отпустила таблицу — повтор применяет; без опции — отказ', async () => {
+    it('lockTimeoutRetry: another transaction released the table, the repeat applies; without the option, a refusal', async () => {
       folder = writeMigrations([TABLE]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
@@ -490,14 +492,14 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         lockTimeoutRetry: { attempts: 20, backoffMs: 100 },
       });
       await released;
-      expect(lines.some((line) => line.includes('попытка 1 из 20'))).toBe(true);
+      expect(lines.some((line) => line.includes('attempt 1 of 20'))).toBe(true);
       const note = await client.query(
         "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'big' AND column_name = 'note'",
       );
       expect(Number(note.rows[0].n)).toBe(1);
     });
 
-    it('lockTimeoutRetry с неверными числами — отказ до лока', async () => {
+    it('lockTimeoutRetry with wrong numbers: refusal before the lock', async () => {
       folder = writeMigrations([TABLE]);
       const client = await connect();
       await expect(
@@ -510,7 +512,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       ).rejects.toThrow('lockTimeoutRetry');
     });
 
-    it('invalidIndexSchemas: INVALID-индекс в третьей схеме — отказ до миграций', async () => {
+    it('invalidIndexSchemas: an INVALID index in a third schema, refusal before the migrations', async () => {
       const client = await connect();
       await client.query('CREATE SCHEMA side');
       await client.query('CREATE TABLE side.dup (k integer)');
@@ -530,7 +532,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     });
   });
 
-  describe('миграция, которую drizzle пропустил бы молча', () => {
+  describe('a migration drizzle would skip silently', () => {
     const BASE = 1_700_000_000_000;
     const A = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (id integer)'] };
     const B = { tag: '0001_b', when: BASE + 1000, statements: ['CREATE TABLE b (id integer)'] };
@@ -542,21 +544,21 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
         )
       ).rows.map((row) => row.tablename);
 
-    it('метка старше применённой и её нет в журнале — отказ до изменений, лок снят', async () => {
+    it('a timestamp older than the applied one and absent from the journal: refusal before changes, the lock released', async () => {
       folder = writeMigrations([A, C]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
       removeFolder(folder);
-      // Ветку с B влили после C: метка B старше последней применённой (C).
+      // The branch with B was merged after C: B's timestamp is older than the last applied one (C).
       folder = writeMigrations([A, B, C]);
       await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        /0001_b \(when 1700000001000\).*пропустил бы/,
+        /0001_b \(when 1700000001000\).*would skip/,
       );
       expect(await tables(client)).toEqual(['a', 'c']);
       expect(await advisoryLocks(client)).toBe(0);
     });
 
-    it('та же миграция с меткой новее применённой — применяется', async () => {
+    it('the same migration with a timestamp newer than the applied one is applied', async () => {
       folder = writeMigrations([A, C]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
@@ -566,17 +568,17 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       expect(await tables(client)).toEqual(['a', 'b', 'c']);
     });
 
-    it('применённую миграцию отредактировали — строка в логе, не отказ', async () => {
+    it('an applied migration was edited: a log line, not a refusal', async () => {
       folder = writeMigrations([A, C]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
       removeFolder(folder);
-      folder = writeMigrations([{ ...A, statements: ['CREATE TABLE a (id integer) -- поправили текст'] }, C]);
+      folder = writeMigrations([{ ...A, statements: ['CREATE TABLE a (id integer) -- edited the text'] }, C]);
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
-      expect(lines.some((line) => line.includes('отредактированы') && line.includes('0000_a'))).toBe(true);
+      expect(lines.some((line) => line.includes('edited') && line.includes('0000_a'))).toBe(true);
     });
 
-    it('журнал в своей схеме и таблице — пропуск виден и там', async () => {
+    it('the journal in its own schema and table: the skip is visible there too', async () => {
       const journal = { migrationsSchema: 'svc_meta', migrationsTable: 'applied' };
       folder = writeMigrations([A, C]);
       const client = await connect();
@@ -588,7 +590,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       ).rejects.toThrow(/0001_b.*"svc_meta"\."applied"/);
     });
 
-    it('первый запуск на пустой базе — без отказа, журнала ещё нет', async () => {
+    it('the first run on an empty database: no refusal, no journal yet', async () => {
       folder = writeMigrations([A, B, C]);
       const client = await connect();
       await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log });
@@ -596,7 +598,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     });
   });
 
-  it('потолок оператора: долгая миграция — отказ, потолки сессии сброшены после', async () => {
+  it('statement ceiling: a long migration is refused, the session ceilings reset afterwards', async () => {
     folder = writeMigrations([{ tag: '0000_slow', statements: ['SELECT pg_sleep(3)'] }]);
     const client = await connect();
     const failure = await runMigrations(client, {
@@ -607,7 +609,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       idleInTransactionTimeoutMs: 5_000,
     }).catch((e: unknown) => e as Error);
     expect((failure as Error).message).toMatch(
-      /^Миграции не применены: canceling statement due to statement timeout/,
+      /^Migrations not applied: canceling statement due to statement timeout/,
     );
     expect((await client.query('SHOW statement_timeout')).rows[0].statement_timeout).toBe('0');
     expect(
@@ -617,7 +619,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect(await advisoryLocks(client)).toBe(0);
   });
 
-  it('подсказка REINDEX — со схемой и экранированием имени', async () => {
+  it('the REINDEX hint has the schema and the quoted name', async () => {
     const client = await connect();
     await client.query('CREATE SCHEMA "my svc"');
     await client.query('CREATE TABLE "my svc".dup (k integer)');
@@ -637,15 +639,15 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
   });
 
   /**
-   * Хук оставил сессию в прерванной транзакции (25P02): RESET и снятие лока в
-   * ней отказывали, отказы глотались, и сессия, которую вызывающий использует
-   * дальше, держала лок миграций (следующий деплой ждал его lockWaitMs) и
-   * потолок lock_timeout (внешний аудит 14.11.2026).
+   * The hook left the session in an aborted transaction (25P02): RESET and the lock release in
+   * it failed, the failures were swallowed, and the session the caller keeps using
+   * held the migration lock (the next deploy waited lockWaitMs for it) and
+   * the lock_timeout ceiling (external audit 14.11.2026).
    */
-  it('afterMigrate упал в прерванной транзакции — наружу его отказ, лок снят, потолок сброшен', async () => {
+  it('afterMigrate failed in an aborted transaction: its failure comes out, the lock released, the ceiling reset', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
-    const hookFailure = new Error('хук упал');
+    const hookFailure = new Error('hook failed');
     await expect(
       runMigrations(client, {
         lockKey: 'k',
@@ -661,7 +663,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     expect(await sessionState(client)).toEqual({ locks: 0, lockTimeout: '0' });
   });
 
-  it('afterMigrate проглотил отказ в своей транзакции — отказ с причиной, лок снят', async () => {
+  it('afterMigrate swallowed a failure in its own transaction: refusal with the cause, the lock released', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await expect(
@@ -674,18 +676,18 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
           await c.query('SELECT 1/0').catch(() => undefined);
         },
       }),
-    ).rejects.toThrow('afterMigrate оставил прерванную транзакцию');
+    ).rejects.toThrow('afterMigrate left an aborted transaction');
     expect(await sessionState(client)).toEqual({ locks: 0, lockTimeout: '0' });
-    // Сами миграции применены: отказ — про хук.
+    // The migrations themselves are applied: the refusal is about the hook.
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBe('items');
   });
 
   /**
-   * Хук не завершил транзакцию: RESET шёл внутри неё и откатывался вместе с ней
-   * (потолок оставался на сессии), а работа хука терялась при закрытии
-   * соединения — при «миграции применены» в журнале деплоя.
+   * The hook did not finish its transaction: RESET ran inside it and was rolled back together with it
+   * (the ceiling stayed on the session), and the hook's work was lost when the connection
+   * closed, with "migrations applied" in the deploy log.
    */
-  it('afterMigrate не завершил транзакцию — отказ, транзакция откатана, потолок не остался', async () => {
+  it('afterMigrate did not finish its transaction: refusal, the transaction rolled back, no ceiling left', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await expect(
@@ -698,19 +700,19 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
           await c.query('CREATE TABLE hook_side (x integer)');
         },
       }),
-    ).rejects.toThrow('afterMigrate оставил незавершённую транзакцию');
-    // Транзакции нет: ROLLBACK вызывающего ничего не отменяет.
+    ).rejects.toThrow('afterMigrate left an unfinished transaction');
+    // No transaction: the caller's ROLLBACK cancels nothing.
     await client.query('ROLLBACK');
     expect(await sessionState(client)).toEqual({ locks: 0, lockTimeout: '0' });
     expect((await client.query("SELECT to_regclass('hook_side') AS t")).rows[0].t).toBeNull();
   });
 
-  it('RESET упал без исходной ошибки — наружу его отказ, но лок всё равно снят', async () => {
+  it('RESET failed without an original error: its failure comes out, but the lock is released anyway', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
-    const resetFailure = new Error('RESET не прошёл');
+    const resetFailure = new Error('RESET did not pass');
     const original = client.query.bind(client) as (...args: unknown[]) => unknown;
-    // biome-ignore lint/suspicious/noExplicitAny: подмена перегруженного метода драйвера
+    // biome-ignore lint/suspicious/noExplicitAny: replacing an overloaded driver method
     (client as any).query = (...args: unknown[]): unknown =>
       typeof args[0] === 'string' && args[0].startsWith('RESET ')
         ? Promise.reject(resetFailure)
@@ -722,11 +724,11 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
   });
 
   /**
-   * `schema` журнал не переносит и переносить не будет: у тех, кто её уже
-   * задал, перенос сменил бы журнал, и drizzle применил бы все миграции заново.
-   * Вместо этого — строка в журнал деплоя.
+   * `schema` does not move the journal and will not: for those who have already
+   * set it, moving would change the journal, and drizzle would apply all migrations again.
+   * Instead there is a line in the deploy log.
    */
-  it('схема задана без migrationsSchema — журнал на прежнем месте, строка о нём в логе', async () => {
+  it('schema set without migrationsSchema: the journal stays where it was, a log line about it', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await client.query('CREATE SCHEMA billing');
@@ -735,7 +737,9 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       "SELECT table_schema FROM information_schema.tables WHERE table_name = '__drizzle_migrations'",
     );
     expect(journal.rows.map((row) => row.table_schema)).toEqual(['drizzle']);
-    expect(lines.some((line) => line.startsWith('схема billing, а журнал миграций — drizzle.'))).toBe(true);
+    expect(
+      lines.some((line) => line.startsWith('schema billing, but the migration journal is drizzle.')),
+    ).toBe(true);
 
     lines.length = 0;
     await runMigrations(client, {
@@ -745,26 +749,26 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
       schema: 'billing',
       migrationsSchema: 'drizzle',
     });
-    expect(lines.some((line) => line.includes('журнал миграций'))).toBe(false);
+    expect(lines.some((line) => line.includes('migration journal'))).toBe(false);
   });
 
   it.each([
-    [{ lockKey: 'k ' }, 'пробелами по краям'],
+    [{ lockKey: 'k ' }, 'leading or trailing spaces'],
     [{ lockWaitMs: 0 }, 'lockWaitMs'],
     [{ statementTimeoutMs: 0 }, 'statement_timeout'],
     [{ idleInTransactionTimeoutMs: 1.5 }, 'idle_in_transaction_session_timeout'],
     [{ migrationsTable: ' ' }, 'migrationsTable'],
     [{ lockKeyHash: 'md5' as never }, 'lockKeyHash'],
-    // setTimeout превращает их в 1 мс: ожидание лока — запросы к базе без паузы.
+    // setTimeout turns them into 1 ms: waiting for the lock becomes database queries without a pause.
     [{ lockPollMs: 0 }, 'lockPollMs'],
     [{ lockPollMs: -100 }, 'lockPollMs'],
     [{ lockPollMs: Number.NaN }, 'lockPollMs'],
     [{ lockPollMs: TIMER_LIMIT.MAX_DELAY_MS + 1 }, 'lockPollMs'],
-    // Выше int4 Postgres отвечает 22023 уже под локом — отказ обязан быть раньше.
-    [{ lockTimeoutMs: POSTGRES_LIMIT.MAX_TIMEOUT_MS + 1 }, 'не больше'],
-    [{ statementTimeoutMs: POSTGRES_LIMIT.MAX_TIMEOUT_MS + 1 }, 'не больше'],
-    [{ idleInTransactionTimeoutMs: Number.MAX_SAFE_INTEGER }, 'не больше'],
-  ])('%p — отказ до обращения к базе', async (extra, reason) => {
+    // Above int4 Postgres answers 22023 already under the lock: the refusal must come earlier.
+    [{ lockTimeoutMs: POSTGRES_LIMIT.MAX_TIMEOUT_MS + 1 }, 'at most'],
+    [{ statementTimeoutMs: POSTGRES_LIMIT.MAX_TIMEOUT_MS + 1 }, 'at most'],
+    [{ idleInTransactionTimeoutMs: Number.MAX_SAFE_INTEGER }, 'at most'],
+  ])('%p is refused before contacting the database', async (extra, reason) => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await expect(
@@ -772,7 +776,7 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     ).rejects.toThrow(reason);
   });
 
-  it('потолки сессии ровно на пределе int4 — принимаются, сброшены после', async () => {
+  it('session ceilings exactly at the int4 limit are accepted and reset afterwards', async () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     await runMigrations(client, {
@@ -787,10 +791,10 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
   });
 
   /**
-   * Задан только журнал в своей схеме — проверялась одна `public`, и
-   * INVALID-индекс в схеме сервиса проходил мимо (внешний аудит 14.11.2026).
+   * Only a journal in its own schema was set: only `public` was checked, and
+   * an INVALID index in the service schema slipped through (external audit 14.11.2026).
    */
-  it('INVALID-индекс в схеме журнала (migrationsSchema) — отказ до миграций', async () => {
+  it('an INVALID index in the journal schema (migrationsSchema): refusal before the migrations', async () => {
     const client = await connect();
     await client.query('CREATE SCHEMA billing');
     await client.query('CREATE TABLE billing.dup (k integer)');
@@ -801,13 +805,13 @@ describeDb('runMigrations [нужен PG_TEST_URL]', () => {
     folder = writeMigrations([INIT]);
     await expect(
       runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log, migrationsSchema: 'billing' }),
-    ).rejects.toThrow('INVALID-индексы в схеме billing');
+    ).rejects.toThrow('INVALID indexes in schema billing');
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
     expect(await advisoryLocks(client)).toBe(0);
   });
 
   it.each([0, -1, 1.5])(
-    'lockTimeoutMs=%p — отказ: 0 в Postgres значит «ждать вечно»',
+    'lockTimeoutMs=%p is refused: 0 in Postgres means "wait forever"',
     async (lockTimeoutMs) => {
       folder = writeMigrations([INIT]);
       const client = await connect();
@@ -826,8 +830,8 @@ describe('connectWithRetry', () => {
     [TIMER_LIMIT.MAX_DELAY_MS + 1, 100, 'deadlineMs'],
     [600, Number.NaN, 'intervalMs'],
     [600, -1, 'intervalMs'],
-  ])('дедлайн %p, интервал %p — отказ до первой попытки', async (deadlineMs, intervalMs, reason) => {
-    // NaN делал сравнение с дедлайном ложным всегда: повторы шли бы вечно.
+  ])('deadline %p, interval %p: refusal before the first attempt', async (deadlineMs, intervalMs, reason) => {
+    // NaN made the comparison with the deadline always false: retries would go on forever.
     const log = jest.fn();
     await expect(
       connectWithRetry({ host: '127.0.0.1', port: 1 }, deadlineMs, intervalMs, log),
@@ -835,20 +839,20 @@ describe('connectWithRetry', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('недоступная база — отказ к дедлайну с числом попыток и причиной', async () => {
+  it('an unreachable database: refusal at the deadline with the number of attempts and the cause', async () => {
     const log = jest.fn();
     await expect(
       connectWithRetry({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 200 }, 600, 150, log),
-    ).rejects.toThrow(/База недоступна за 600 мс \(\d+ попыток\)/);
+    ).rejects.toThrow(/Database unreachable within 600 ms \(\d+ attempts\)/);
     expect(log.mock.calls.length).toBeGreaterThanOrEqual(1);
   });
 
   /**
-   * Сервер принимает TCP и молчит (как хост за security group, роняющей
-   * ответы): без потолка на попытку ОДНО соединение ждало бы до таймаута TCP
-   * ОС — минуты поверх дедлайна.
+   * The server accepts TCP and stays silent (like a host behind a security group that drops
+   * replies): without a per-attempt ceiling ONE connection would wait until the OS TCP
+   * timeout: minutes on top of the deadline.
    */
-  describe('молчащий сервер', () => {
+  describe('a silent server', () => {
     let server: Server;
     let port = 0;
     const sockets: Socket[] = [];
@@ -869,33 +873,35 @@ describe('connectWithRetry', () => {
     const within = <T>(ms: number, work: Promise<T>): Promise<T> =>
       Promise.race([
         work,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`дольше ${ms} мс`)), ms).unref()),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`longer than ${ms} ms`)), ms).unref(),
+        ),
       ]);
 
-    it('попытка не дольше остатка до дедлайна', async () => {
+    it('an attempt is no longer than what is left until the deadline', async () => {
       await expect(
         within(
           5_000,
           connectWithRetry({ host: '127.0.0.1', port }, 700, 100, () => undefined),
         ),
-      ).rejects.toThrow(/База недоступна за 700 мс/);
+      ).rejects.toThrow(/Database unreachable within 700 ms/);
     });
 
-    it('свой потолок вызывающего меньше остатка — действует он', async () => {
+    it('the caller ceiling smaller than the remainder: it applies', async () => {
       const log = jest.fn();
       await expect(
         within(
           5_000,
           connectWithRetry({ host: '127.0.0.1', port, connectionTimeoutMillis: 150 }, 1_200, 50, log),
         ),
-      ).rejects.toThrow(/База недоступна/);
-      // 150 мс на попытку при дедлайне 1.2 с — попыток несколько, а не одна до дедлайна.
+      ).rejects.toThrow(/Database unreachable/);
+      // 150 ms per attempt with a 1.2 s deadline: several attempts, not one until the deadline.
       expect(log.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 
-    it('отмена прерывает паузу между попытками', async () => {
+    it('cancellation interrupts the pause between attempts', async () => {
       const controller = new AbortController();
-      const reason = new Error('остановка');
+      const reason = new Error('shutdown');
       setTimeout(() => controller.abort(reason), 400);
       await expect(
         within(

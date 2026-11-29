@@ -3,10 +3,10 @@ import type { Client } from 'pg';
 import { LOCK_KEY_SQL, type LockKeyHash } from './constants/lock-key-hash.constant';
 
 /**
- * Кто держит advisory-лок ключа: строка для журнала деплоя. Только в этой
- * базе: advisory-лок действует в пределах базы, а `pg_locks` — весь кластер, и
- * сессия другой базы с тем же ключом (соседний сервис, параллельная тестовая
- * база) лок миграций не держит.
+ * Who holds the key's advisory lock: a line for the deploy log. Only in this
+ * database: an advisory lock applies within a database, while `pg_locks` covers the whole cluster, and
+ * a session of another database with the same key (a neighbouring service, a parallel test
+ * database) does not hold the migration lock.
  */
 export async function describeLockHolder(
   client: Client,
@@ -27,11 +27,12 @@ export async function describeLockHolder(
     [lockKey],
   );
   if (rows.length === 0) {
-    return 'держатель уже отпустил лок';
+    return 'the holder already released the lock';
   }
   return rows
     .map(
-      (row) => `держит pid ${row.pid} (${row.application_name || 'без имени'}, ${row.state}, с ${row.since})`,
+      (row) =>
+        `held by pid ${row.pid} (${row.application_name || 'no name'}, ${row.state}, since ${row.since})`,
     )
     .join('; ');
 }

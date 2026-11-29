@@ -1,9 +1,9 @@
 /**
- * Действия составного `ALTER TABLE t a, b, c` — по запятым верхнего уровня
- * (не внутри скобок, строк и идентификаторов в кавычках). Каждое, кроме
- * первого, возвращается с началом `ALTER TABLE _ `, чтобы правила блокировок
- * узнавали его так же, как отдельный оператор. Не `ALTER TABLE` или одно
- * действие — `[statement]`.
+ * Actions of a compound `ALTER TABLE t a, b, c`, split on top-level commas
+ * (not inside parentheses, strings or quoted identifiers). Each one except
+ * the first is returned prefixed with `ALTER TABLE _ `, so that the lock rules
+ * recognize it the same way as a separate statement. Not `ALTER TABLE`, or a single
+ * action: `[statement]`.
  */
 export function alterTableActions(statement: string): string[] {
   if (!/^ALTER\s+TABLE\b/i.test(statement)) {

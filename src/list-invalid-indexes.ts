@@ -2,7 +2,7 @@ import type { Client } from 'pg';
 
 import type { InvalidIndex } from './types/invalid-index.type';
 
-/** INVALID-индексы схем одним запросом, по схеме и имени. */
+/** INVALID indexes of the schemas in one query, by schema and name. */
 export async function listInvalidIndexes(
   client: Client,
   schemas: readonly string[],

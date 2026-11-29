@@ -11,8 +11,8 @@ import type { JournalLocation } from './types/journal-location.type';
 import type { PendingMigration } from './types/pending-migration.type';
 
 /**
- * Миграции, которые drizzle применил бы сейчас: метка новее последней
- * применённой. С заголовком каждой — как её применять.
+ * Migrations drizzle would apply now: the timestamp is newer than the last
+ * applied one. Each comes with its header, which says how to apply it.
  */
 export async function pendingMigrations(
   client: Client,

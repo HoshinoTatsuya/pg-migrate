@@ -1,7 +1,7 @@
 import type { LockKeyHash } from '../constants/lock-key-hash.constant';
 import type { JournalLocation } from './journal-location.type';
 
-/** Опции `runMigrations`, проверенные до лока, со значениями по умолчанию. */
+/** `runMigrations` options checked before the lock, with default values. */
 export interface ResolvedMigrateSettings {
   readonly lockTimeoutMs: number;
   readonly noTransactionLockTimeoutMs: number;

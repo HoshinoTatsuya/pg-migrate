@@ -6,17 +6,17 @@ import { quoteIdent } from './quote-ident';
 import { valueText } from './value-text';
 
 /**
- * Отказ мигратора с причиной в тексте.
+ * A migrator failure with the cause in its text.
  *
- * Drizzle заворачивает ошибку Postgres в `Failed query: <оператор>` и кладёт её
- * в `cause`, шаг применения — ещё раз в `MigrationStepError`. Точка входа
- * деплоя пишет `message`, то есть оператор видел бы весь SQL и не видел бы,
- * ПОЧЕМУ он упал. Сюда поднимаются сообщение, detail и hint самой глубокой
- * ошибки цепочки; какой шаг и каким способом шёл — строкой; исходная ошибка
- * остаётся в `cause`.
+ * Drizzle wraps a Postgres error in `Failed query: <statement>` and puts it
+ * into `cause`, the apply step wraps it once more in `MigrationStepError`. The deploy
+ * entry point logs `message`, so the operator would see the whole SQL and would not see
+ * WHY it failed. The message, detail and hint of the deepest error of the chain
+ * are lifted here; which step ran and in which way goes on its own line; the original error
+ * stays in `cause`.
  *
- * Подсказка 55P03 говорит правду о сделанном по виду шага: транзакция шага
- * откачена целиком, а шаг вне транзакции не откатывается.
+ * The 55P03 hint tells the truth about what was done according to the step kind: the step's transaction
+ * is rolled back entirely, while a step outside a transaction is not rolled back.
  */
 export function migrationFailure(
   error: unknown,
@@ -34,42 +34,44 @@ export function migrationFailure(
     reason = reason.cause;
   }
   if (!(reason instanceof Error)) {
-    return new Error(`Миграции не применены: ${valueText(reason)}`, { cause: error });
+    return new Error(`Migrations not applied: ${valueText(reason)}`, { cause: error });
   }
   const extra = reason as Error & { code?: unknown; detail?: unknown; hint?: unknown };
-  const lines = [`Миграции не применены: ${reason.message}`];
+  const lines = [`Migrations not applied: ${reason.message}`];
   if (typeof extra.detail === 'string' && extra.detail !== '') {
-    lines.push(`подробности: ${extra.detail}`);
+    lines.push(`detail: ${extra.detail}`);
   }
   if (typeof extra.hint === 'string' && extra.hint !== '') {
-    lines.push(`подсказка: ${extra.hint}`);
+    lines.push(`hint: ${extra.hint}`);
   }
   const outside = step !== undefined && step.kind !== STEP_KIND.transaction;
   if (step !== undefined) {
-    lines.push(`миграция: ${step.tags.join(', ')} (${outside ? 'вне транзакции' : 'в транзакции'})`);
+    lines.push(
+      `migration: ${step.tags.join(', ')} (${outside ? 'outside a transaction' : 'in a transaction'})`,
+    );
   }
   if (extra.code === POSTGRES_ERROR_CODE.LOCK_NOT_AVAILABLE) {
     const done = outside
-      ? 'Шаг вне транзакции не откатывается: операторы до отказа остались применёнными, в журнал миграция ' +
-        'не записана; повтор безопасен, только если её операторы повторяемы (IF NOT EXISTS) и оставленные ' +
-        'INVALID-индексы убраны'
-      : 'Транзакция миграции, на которой случился отказ, откачена целиком; шаги, применённые раньше в этом ' +
-        'запуске, остаются применёнными и записаны в журнал — повтор безопасен';
+      ? 'A step outside a transaction is not rolled back: the statements before the failure stay applied, the migration ' +
+        'is not recorded in the journal; repeating is safe only if its statements are repeatable (IF NOT EXISTS) and the ' +
+        'INVALID indexes left behind are removed'
+      : 'The migration transaction that failed was rolled back entirely; steps applied earlier in this ' +
+        'run stay applied and are recorded in the journal — repeating is safe';
     lines.push(
-      `подсказка: миграция ждала блокировку дольше ${lockTimeoutMs} мс — её держит чужая транзакция ` +
-        `(дамп, сессия psql, зависшая транзакция). ${done}. Кто держит: SELECT pid, application_name, state, ` +
+      `hint: the migration waited for a lock longer than ${lockTimeoutMs} ms — another transaction holds it ` +
+        `(a dump, a psql session, a hung transaction). ${done}. Who holds it: SELECT pid, application_name, state, ` +
         'xact_start, left(query, 120) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start; ' +
-        'дождаться её конца или завершить её и повторить деплой',
+        'wait for it to end or terminate it and repeat the deploy',
     );
   }
   if (step !== undefined && step.leftInvalidIndexes.length > 0) {
     lines.push(
-      `оставлены INVALID-индексы: ${step.leftInvalidIndexes.map((index) => `${index.schema}.${index.index} (таблица ${index.table})`).join(', ')}. ` +
-        'Повтор с IF NOT EXISTS пропустил бы их и записал миграцию применённой; убрать до повтора: ' +
+      `INVALID indexes left: ${step.leftInvalidIndexes.map((index) => `${index.schema}.${index.index} (table ${index.table})`).join(', ')}. ` +
+        'A repeat with IF NOT EXISTS would skip them and record the migration as applied; remove them before repeating: ' +
         step.leftInvalidIndexes
           .map((index) => `DROP INDEX CONCURRENTLY ${quoteIdent(index.schema)}.${quoteIdent(index.index)}`)
           .join('; ') +
-        ' (или опция cleanupInvalidIndexes)',
+        ' (or the cleanupInvalidIndexes option)',
     );
   }
   return new Error(lines.join('\n'), { cause: error });

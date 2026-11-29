@@ -1,6 +1,6 @@
 import type { StepReport } from './step-report.type';
 
-/** Итог `runMigrations`: применённые шаги по порядку, отложенные до фазы contract и общая длительность. */
+/** Result of `runMigrations`: applied steps in order, those deferred until phase contract, and the total duration. */
 export interface MigrationReport {
   readonly steps: readonly StepReport[];
   readonly deferred: readonly string[];

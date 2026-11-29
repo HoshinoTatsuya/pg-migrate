@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/@hoshinotatsuya/pg-migrate.svg)](https://www.npmjs.com/package/@hoshinotatsuya/pg-migrate)
 [![CI](https://github.com/HoshinoTatsuya/pg-migrate/actions/workflows/ci.yml/badge.svg)](https://github.com/HoshinoTatsuya/pg-migrate/actions/workflows/ci.yml)
 
-[Русская версия](README.ru.md) · [Changelog](CHANGELOG.md)
+[Russian version](README.ru.md) · [Changelog](CHANGELOG.md)
 
 A deploy-time runner for [drizzle-kit](https://orm.drizzle.team/kit-docs/overview) migrations on Postgres that
 refuses to do the dangerous thing quietly.
@@ -288,7 +288,7 @@ and step kind, and for 55P03 who holds the lock and whether a retry is safe), `c
 
 ### Errors, constants and types
 
-Error messages are currently written in Russian; match on classes and fields.
+Error messages are in English; match on classes and fields, not on the text.
 
 | Class | When | Fields |
 |---|---|---|

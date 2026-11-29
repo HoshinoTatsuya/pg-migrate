@@ -1,11 +1,11 @@
 import { deepFreeze } from '../deep-freeze';
 
 /**
- * Фаза миграции для совместимости двух версий приложения (expand/contract).
- * `expand` — добавляет (колонки, таблицы, индексы): старый код с ней работает.
- * `contract` — убирает то, чем пользовался СТАРЫЙ код (DROP COLUMN, NOT NULL на
- * новой колонке): применять только после выкатки кода, который этим уже не
- * пользуется. Пометка — строка `-- pg-migrate:phase=contract` в заголовке файла.
+ * Migration phase for compatibility of two application versions (expand/contract).
+ * `expand` adds things (columns, tables, indexes): the old code works with it.
+ * `contract` removes what the OLD code used (DROP COLUMN, NOT NULL on a
+ * new column): apply only after rolling out the code that no longer
+ * uses it. The mark is the line `-- pg-migrate:phase=contract` in the file header.
  */
 export const MIGRATION_PHASE = {
   expand: 'expand',

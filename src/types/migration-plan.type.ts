@@ -2,7 +2,7 @@ import type { MigrationPhase } from './migration-phase.type';
 import type { StatementLock } from './statement-lock.type';
 import type { StepKind } from './step-kind.type';
 
-/** Что `runMigrations` сделал бы сейчас: шаги, миграции с операторами и блокировками, отложенные. */
+/** What `runMigrations` would do now: steps, migrations with statements and locks, deferred ones. */
 export interface MigrationPlan {
   readonly steps: ReadonlyArray<{
     readonly kind: StepKind;

@@ -1,6 +1,6 @@
 import { deepFreeze } from '../deep-freeze';
 
-/** Как применяется шаг: транзакцией drizzle, оператор за оператором вне транзакции, порциями. */
+/** How a step is applied: in a drizzle transaction, statement by statement outside a transaction, in batches. */
 export const STEP_KIND = {
   transaction: 'transaction',
   noTransaction: 'no-transaction',

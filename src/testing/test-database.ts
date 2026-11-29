@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Client } from 'pg';
 import { dropDatabase } from './drop-database';
 
-/** Отдельная база на тест: миграции и локи одного теста не видны другому. */
+/** A separate database per test: migrations and locks of one test are not visible to another. */
 export const createTestDatabase = async (
   adminUrl: string,
 ): Promise<{ url: string; drop(): Promise<void> }> => {
@@ -29,8 +29,8 @@ export const createTestDatabase = async (
 };
 
 /**
- * Каталог миграций в формате drizzle-kit: `meta/_journal.json` и `<tag>.sql`,
- * операторы разделены `--> statement-breakpoint`.
+ * A migrations folder in drizzle-kit format: `meta/_journal.json` and `<tag>.sql`,
+ * statements separated by `--> statement-breakpoint`.
  */
 export const writeMigrations = (
   migrations: ReadonlyArray<{ tag: string; statements: readonly string[]; when?: number }>,

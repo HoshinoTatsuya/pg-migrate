@@ -3,8 +3,8 @@ import { Client } from 'pg';
 import { createTestDatabase, removeFolder } from './test-database';
 
 /**
- * База на тест и клиенты к ней для спек мигратора: `beforeEach` создаёт базу,
- * `afterEach` закрывает клиентов, удаляет базу и каталог миграций.
+ * A database per test and clients to it for the migrator specs: `beforeEach` creates the database,
+ * `afterEach` closes the clients, drops the database and removes the migrations folder.
  */
 export const migratorDatabase = (adminUrl: string | undefined) => {
   const state = { url: '', drop: async (): Promise<void> => undefined, folder: '', lines: [] as string[] };
@@ -32,7 +32,7 @@ export const migratorDatabase = (adminUrl: string | undefined) => {
     },
     connect: async (url: string = state.url): Promise<Client> => {
       const client = new Client({ connectionString: url });
-      // Тесты рвут сессии нарочно: разрыв клиента теста не роняет процесс.
+      // Tests break sessions on purpose: a test client disconnect does not crash the process.
       client.on('error', () => undefined);
       await client.connect();
       clients.push(client);

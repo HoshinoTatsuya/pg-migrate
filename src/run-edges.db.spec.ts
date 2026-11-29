@@ -14,8 +14,8 @@ const describeDb = adminUrl ? describe : describe.skip;
 jest.setTimeout(30_000);
 
 const BASE = 1_700_000_000_000;
-/** Вызов прошёл там, где ждали отказ: проверка ниже упадёт на тексте этой ошибки. */
-const passed = (): Error => new Error('ожидался отказ, а вызов прошёл');
+/** The call passed where a refusal was expected: the check below fails on the text of this error. */
+const passed = (): Error => new Error('a refusal was expected, but the call passed');
 const TABLE = {
   tag: '0000_big',
   when: BASE,
@@ -30,12 +30,12 @@ const CIC = {
 };
 
 /**
- * Запуск мигратора на краевых случаях: гонка создания схемы, `$1` в
- * комментарии порционной миграции, отказ записи журнала и уборки INVALID,
- * транзакция, оставленная хуком, держатель лока в другой базе, подсказка
- * потолка шага вне транзакции, отмена обхода схем, две миграции с одной меткой.
+ * The migrator on edge cases: a schema creation race, `$1` in
+ * a comment of a batched migration, a failure of the journal write and of the INVALID cleanup,
+ * a transaction left by a hook, a lock holder in another database, the ceiling hint
+ * of a step outside a transaction, cancelling the schema walk, two migrations with one timestamp.
  */
-describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]', () => {
+describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
 
   const exists = async (client: Client, name: string): Promise<boolean> =>
@@ -49,7 +49,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       )
     ).rows.length > 0;
 
-  it('два мигратора одновременно создают новую схему — второй не падает 23505, миграции применены', async () => {
+  it('two migrators create a new schema at the same time: the second does not fail with 23505, migrations applied', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE notes (id integer)'] },
     ]);
@@ -64,7 +64,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       log,
       schemas: ['tenant_race'],
     }).catch((error: unknown) => error);
-    await waitUntil('второй ждёт схему', waitingOn(watcher, 'CREATE SCHEMA'), 5_000);
+    await waitUntil('the second waits for the schema', waitingOn(watcher, 'CREATE SCHEMA'), 5_000);
     await first.query('COMMIT');
     const outcome = await running;
     const reports = (
@@ -73,14 +73,14 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       status: string;
       error?: unknown;
     }>;
-    // Прежде: [['failed', '23505']] — unique_violation индекса каталога pg_namespace.
+    // Before: [['failed', '23505']], a unique_violation of the pg_namespace catalog index.
     expect(
       reports.map((report) => [report.status, (report.error as { code?: unknown } | undefined)?.code]),
     ).toEqual([['applied', undefined]]);
     expect(await exists(second, 'tenant_race.notes')).toBe(true);
   });
 
-  it('порционная миграция: $1 в комментарии и строке — не параметр (без 08P01), бэкфилл выполнен', async () => {
+  it('batched migration: $1 in a comment and a string is not a parameter (no 08P01), the backfill is done', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
@@ -91,7 +91,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
         tag: '0001_fill',
         when: BASE + 1000,
         statements: [
-          "-- pg-migrate:batched pause=0\nUPDATE big SET done = true, name = 'стоимость $1' WHERE id IN (SELECT id FROM big WHERE NOT done LIMIT 3) -- порция зашита, не $1",
+          "-- pg-migrate:batched pause=0\nUPDATE big SET done = true, name = 'price $1' WHERE id IN (SELECT id FROM big WHERE NOT done LIMIT 3) -- batch size is hardcoded, not $1",
         ],
       },
     ]);
@@ -100,12 +100,12 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
     expect((await client.query('SELECT count(*)::int AS n FROM big WHERE NOT done')).rows[0].n).toBe(0);
   });
 
-  it('отказ записи в журнал после шага вне транзакции и порционного — отказ шага с тегом, а не сырая ошибка', async () => {
+  it('a journal write failure after a step outside a transaction and after a batched one: a step failure with the tag, not a raw error', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     await client.query(
-      "CREATE FUNCTION drizzle.refuse() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'журнал недоступен'; END$$",
+      "CREATE FUNCTION drizzle.refuse() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'journal unavailable'; END$$",
     );
     await client.query(
       'CREATE TRIGGER refuse BEFORE INSERT ON drizzle.__drizzle_migrations FOR EACH ROW EXECUTE FUNCTION drizzle.refuse()',
@@ -115,8 +115,8 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       passed,
       (error: unknown) => error as Error,
     );
-    expect(outside.message).toContain('журнал недоступен');
-    expect(outside.message).toContain('миграция: 0001_idx (вне транзакции)');
+    expect(outside.message).toContain('journal unavailable');
+    expect(outside.message).toContain('migration: 0001_idx (outside a transaction)');
     state.folder = writeMigrations([
       TABLE,
       {
@@ -129,17 +129,17 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       passed,
       (error: unknown) => error as Error,
     );
-    expect(batched.message).toContain('миграция: 0001_fill (вне транзакции)');
+    expect(batched.message).toContain('migration: 0001_fill (outside a transaction)');
   });
 
-  it('cleanupInvalidIndexes: DROP INDEX CONCURRENTLY отказал — отказ шага с тегом и оставленным INVALID, без повтора', async () => {
+  it('cleanupInvalidIndexes: DROP INDEX CONCURRENTLY refused: a step failure with the tag and the INVALID index left, no repeat', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     state.folder = writeMigrations([TABLE, CIC]);
     const holder = await connect();
     await holder.query('BEGIN');
-    await holder.query("INSERT INTO big VALUES (0, 'держатель')");
+    await holder.query("INSERT INTO big VALUES (0, 'holder')");
     try {
       const failure = await runMigrations(client, {
         lockKey: 'k',
@@ -149,18 +149,18 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
         lockTimeoutRetry: { attempts: 3, backoffMs: 10 },
         cleanupInvalidIndexes: true,
       }).then(passed, (error: unknown) => error as Error);
-      expect(failure.message).toContain('миграция: 0001_idx (вне транзакции)');
-      expect(failure.message).toContain('оставлены INVALID-индексы: public.big_name_idx');
+      expect(failure.message).toContain('migration: 0001_idx (outside a transaction)');
+      expect(failure.message).toContain('INVALID indexes left: public.big_name_idx');
       expect(
-        state.lines.some((line) => line.includes('INVALID-индекс "public"."big_name_idx" не убран')),
+        state.lines.some((line) => line.includes('INVALID index "public"."big_name_idx" not removed')),
       ).toBe(true);
-      expect(state.lines.some((line) => line.includes('попытка 1 из 3'))).toBe(false);
+      expect(state.lines.some((line) => line.includes('attempt 1 of 3'))).toBe(false);
     } finally {
       await holder.query('ROLLBACK');
     }
   });
 
-  it('beforeMigrate оставил транзакцию открытой — отказ до миграций, работа хука откатана', async () => {
+  it('beforeMigrate left a transaction open: refusal before the migrations, the hook work rolled back', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await client.query('CREATE TABLE hook_log (x integer)');
@@ -173,12 +173,12 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
         await session.query('INSERT INTO hook_log VALUES (1)');
       },
     }).then(passed, (error: unknown) => error as Error);
-    expect(failure.message).toContain('beforeMigrate оставил незавершённую транзакцию');
+    expect(failure.message).toContain('beforeMigrate left an unfinished transaction');
     expect(await exists(client, 'public.big')).toBe(false);
     expect((await client.query('SELECT count(*)::int AS n FROM hook_log')).rows[0].n).toBe(0);
   });
 
-  it('держатель лока с тем же ключом в ДРУГОЙ базе в отказ не попадает: advisory-лок — в пределах базы', async () => {
+  it('a lock holder with the same key in ANOTHER database does not get into the refusal: an advisory lock is per database', async () => {
     state.folder = writeMigrations([TABLE]);
     const other = await createTestDatabase(adminUrl as string);
     const foreign = new Client({ connectionString: other.url });
@@ -198,7 +198,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
         lockWaitMs: 300,
         lockPollMs: 50,
       }).then(passed, (error: unknown) => error as Error);
-      expect(failure.message).toContain(`держит pid ${localPid} `);
+      expect(failure.message).toContain(`held by pid ${localPid} `);
       expect(failure.message).not.toContain(`pid ${foreignPid} `);
     } finally {
       await foreign.end();
@@ -206,14 +206,14 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
     }
   });
 
-  it('подсказка 55P03 шага вне транзакции — его собственный потолок, а не общий lockTimeoutMs', async () => {
+  it('the 55P03 hint of a step outside a transaction names its own ceiling, not the common lockTimeoutMs', async () => {
     state.folder = writeMigrations([TABLE]);
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
     state.folder = writeMigrations([TABLE, CIC]);
     const holder = await connect();
     await holder.query('BEGIN');
-    await holder.query("INSERT INTO big VALUES (0, 'держатель')");
+    await holder.query("INSERT INTO big VALUES (0, 'holder')");
     try {
       const failure = await runMigrations(client, {
         lockKey: 'k',
@@ -223,14 +223,14 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
         noTransactionLockTimeoutMs: 400,
         cleanupInvalidIndexes: true,
       }).then(passed, (error: unknown) => error as Error);
-      expect(failure.message).toContain('ждала блокировку дольше 400 мс');
-      expect(failure.message).not.toContain('7000 мс');
+      expect(failure.message).toContain('waited for a lock longer than 400 ms');
+      expect(failure.message).not.toContain('7000 ms');
     } finally {
       await holder.query('ROLLBACK');
     }
   });
 
-  it('отмена с continueOnError — обход схем останавливается: остальные не начаты и не созданы', async () => {
+  it('cancellation with continueOnError stops the schema walk: the rest are neither started nor created', async () => {
     state.folder = writeMigrations([
       { tag: '0000_t', when: BASE, statements: ['CREATE TABLE notes (id integer)'] },
     ]);
@@ -244,7 +244,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       continueOnError: true,
       signal: controller.signal,
       beforeMigrate: async () => {
-        controller.abort(new Error('деплой отменён'));
+        controller.abort(new Error('deploy cancelled'));
       },
     }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(MultiSchemaMigrationError);
@@ -259,7 +259,7 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
     expect(schemas.rows.map((row) => row.name)).toEqual(['tenant_x']);
   });
 
-  it('новая миграция с той же меткой when, что у применённой, — отказ как пропущенная, а не «отредактированная»', async () => {
+  it('a new migration with the same when timestamp as an applied one is refused as skipped, not as "edited"', async () => {
     const FIRST = { tag: '0000_a', when: BASE, statements: ['CREATE TABLE a (x integer)'] };
     state.folder = writeMigrations([FIRST]);
     const client = await connect();
@@ -273,10 +273,10 @@ describeDb('runMigrations: краевые случаи [нужен PG_TEST_URL]'
       (error: unknown) => error as Error,
     );
     expect(failure.message).toContain('0001_b');
-    expect(failure.message).toContain('drizzle пропустил бы');
-    // Двойник: тот же файл с правкой текста — строка в логе, не отказ.
+    expect(failure.message).toContain('drizzle would skip');
+    // Twin: the same file with an edited text is a log line, not a refusal.
     state.folder = writeMigrations([{ ...FIRST, statements: ['CREATE TABLE a (x integer, y text)'] }]);
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-    expect(state.lines.some((line) => line.includes('отредактированы после применения: 0000_a'))).toBe(true);
+    expect(state.lines.some((line) => line.includes('edited after being applied: 0000_a'))).toBe(true);
   });
 });

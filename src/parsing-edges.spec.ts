@@ -7,8 +7,8 @@ import { TIMER_LIMIT } from './constants/timer-limit.constant';
 import { normalizeColumnType } from './normalize-column-type';
 import { readDirectives } from './read-directives';
 
-describe('разбор без базы: типы снимка, заголовок, блокировки', () => {
-  // Слева — как пишет снимок drizzle-kit (или свой тип), справа — format_type Postgres.
+describe('parsing without a database: snapshot types, header, locks', () => {
+  // On the left, how a drizzle-kit snapshot writes it (or a custom type); on the right, Postgres format_type.
   it.each([
     ['int[]', 'integer[]'],
     ['int4[][]', 'integer[][]'],
@@ -25,7 +25,7 @@ describe('разбор без базы: типы снимка, заголово�
     ['char', 'character(1)'],
     ['char[]', 'character(1)[]'],
     ['character', 'character(1)'],
-  ])('тип снимка %s совпадает с format_type %s', (snapshot, catalog) => {
+  ])('snapshot type %s matches format_type %s', (snapshot, catalog) => {
     expect(normalizeColumnType(snapshot)).toBe(normalizeColumnType(catalog));
   });
 
@@ -35,7 +35,7 @@ describe('разбор без базы: типы снимка, заголово�
     ['char(2)', 'character(1)'],
     ['timestamptz(3)', 'timestamp(6) with time zone'],
     ['int[]', 'integer'],
-  ])('двойник: разные типы %s и %s различаются', (snapshot, catalog) => {
+  ])('twin: different types %s and %s are distinguished', (snapshot, catalog) => {
     expect(normalizeColumnType(snapshot)).not.toBe(normalizeColumnType(catalog));
   });
 
@@ -45,11 +45,11 @@ describe('разбор без базы: типы снимка, заголово�
     ['-- pg-migrate:batched batch=1e3', 'batch=1e3'],
     ['-- pg-migrate:batched batch=0x10', 'batch=0x10'],
     [`-- pg-migrate:batched pause=${TIMER_LIMIT.MAX_DELAY_MS + 1}`, `pause=${TIMER_LIMIT.MAX_DELAY_MS + 1}`],
-  ])('заголовок %s — отказ с параметром', (header, param) => {
-    expect(() => readDirectives('m', `${header}\nUPDATE t SET a = 1`)).toThrow(`параметр «${param}»`);
+  ])('header %s is refused naming the parameter', (header, param) => {
+    expect(() => readDirectives('m', `${header}\nUPDATE t SET a = 1`)).toThrow(`parameter "${param}"`);
   });
 
-  it('двойник: граничные значения порции и паузы принимаются', () => {
+  it('twin: boundary values of batch and pause are accepted', () => {
     expect(
       readDirectives('m', `-- pg-migrate:batched batch=1 pause=${TIMER_LIMIT.MAX_DELAY_MS}\nUPDATE t`),
     ).toMatchObject({ kind: STEP_KIND.batched, batchSize: 1, pauseMs: TIMER_LIMIT.MAX_DELAY_MS });
@@ -58,11 +58,11 @@ describe('разбор без базы: типы снимка, заголово�
   it.each([
     '-- pg-migrate:no-transaction\n-- pg-migrate:batched\nUPDATE t',
     '-- pg-migrate:batched\n-- pg-migrate:no-transaction\nUPDATE t',
-  ])('no-transaction и batched вместе — отказ: %s', (text) => {
-    expect(() => readDirectives('m', text)).toThrow('взаимоисключающие');
+  ])('no-transaction and batched together are refused: %s', (text) => {
+    expect(() => readDirectives('m', text)).toThrow('mutually exclusive');
   });
 
-  it('BOM в начале файла не прячет первую директиву (trim снимает U+FEFF)', () => {
+  it('a BOM at the start of the file does not hide the first directive (trim removes U+FEFF)', () => {
     expect(
       readDirectives('m', '﻿-- pg-migrate:no-transaction\nCREATE INDEX CONCURRENTLY i ON t (a)'),
     ).toMatchObject({ kind: STEP_KIND.noTransaction });
@@ -81,19 +81,19 @@ describe('разбор без базы: типы снимка, заголово�
       "ALTER TABLE t VALIDATE CONSTRAINT c, ALTER COLUMN a SET DEFAULT 'x,y'",
       { mode: 'ACCESS EXCLUSIVE', blocksWrites: true, blocksReads: true },
     ],
-  ])('составной ALTER TABLE — сильнейшая блокировка из действий: %s', (statement, lock) => {
+  ])('compound ALTER TABLE: the strongest lock of its actions: %s', (statement, lock) => {
     expect(classifyStatementLock(statement)).toMatchObject(lock);
   });
 
-  it('составной ALTER TABLE — пояснения всех действий: «держится, пока проверяются все строки» не теряется за NOT VALID', () => {
+  it('compound ALTER TABLE: the notes of all actions; "held while all rows are checked" is not lost behind NOT VALID', () => {
     expect(
       classifyStatementLock(
         'ALTER TABLE t ALTER COLUMN a SET NOT NULL, ADD CONSTRAINT x CHECK (a > 0) NOT VALID',
       ).note,
-    ).toContain('держится, пока проверяются все строки');
+    ).toContain('held while all rows are checked');
   });
 
-  it('ключевые слова внутри строки — не действие: DEFAULT с текстом «VALIDATE CONSTRAINT» — ADD COLUMN, ACCESS EXCLUSIVE', () => {
+  it('keywords inside a string are not an action: DEFAULT with the text "VALIDATE CONSTRAINT" is ADD COLUMN, ACCESS EXCLUSIVE', () => {
     expect(
       classifyStatementLock("ALTER TABLE t ADD COLUMN c text DEFAULT 'VALIDATE CONSTRAINT x'"),
     ).toMatchObject({
@@ -102,7 +102,7 @@ describe('разбор без базы: типы снимка, заголово�
     });
   });
 
-  it('двойник: одно действие и запятые внутри скобок и строк — как прежде', () => {
+  it('twin: a single action and commas inside parentheses and strings behave as before', () => {
     expect(classifyStatementLock('ALTER TABLE t VALIDATE CONSTRAINT c')).toMatchObject({
       mode: 'SHARE UPDATE EXCLUSIVE',
       blocksWrites: false,
@@ -113,12 +113,12 @@ describe('разбор без базы: типы снимка, заголово�
   });
 });
 
-describe('connectWithRetry: отмена и интервал', () => {
+describe('connectWithRetry: cancellation and interval', () => {
   let server: Server;
   let port = 0;
   const sockets: Socket[] = [];
   beforeAll(async () => {
-    // Принимает и молчит: попытка соединения висит до своего потолка.
+    // Accepts and stays silent: the connection attempt hangs until its ceiling.
     server = createServer((socket) => {
       sockets.push(socket);
     });
@@ -132,20 +132,20 @@ describe('connectWithRetry: отмена и интервал', () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  it('отмена посреди попытки прерывает её сразу, а не по потолку соединения', async () => {
+  it('cancellation in the middle of an attempt interrupts it at once, not at the connection ceiling', async () => {
     const controller = new AbortController();
-    const reason = new Error('деплой отменён');
+    const reason = new Error('deploy cancelled');
     setTimeout(() => controller.abort(reason), 200);
     const outcome = await Promise.race([
       connectWithRetry({ host: '127.0.0.1', port }, 20_000, 100, () => undefined, {
         signal: controller.signal,
       }).catch((error: unknown) => error),
-      new Promise((resolve) => setTimeout(() => resolve('висит'), 3_000)),
+      new Promise((resolve) => setTimeout(() => resolve('hanging'), 3_000)),
     ]);
     expect(outcome).toBe(reason);
   });
 
-  it('интервал больше потолка таймера — одна попытка и отказ, а не опрос без паузы', async () => {
+  it('an interval above the timer ceiling: one attempt and a refusal, not polling without a pause', async () => {
     const closing = createServer((socket) => socket.destroy());
     await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve));
     const closedPort = (closing.address() as { port: number }).port;
@@ -157,7 +157,7 @@ describe('connectWithRetry: отмена и интервал', () => {
         TIMER_LIMIT.MAX_DELAY_MS + 5,
         (line) => lines.push(line),
       ).catch((error: unknown) => error as Error);
-      expect((failure as Error).message).toMatch(/^База недоступна за 1500 мс \(1 попыток\)/);
+      expect((failure as Error).message).toMatch(/^Database unreachable within 1500 ms \(1 attempts\)/);
       expect(lines).toEqual([]);
     } finally {
       await new Promise((resolve) => closing.close(resolve));

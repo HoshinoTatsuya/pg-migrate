@@ -7,8 +7,8 @@ import { createTestDatabase, removeFolder, writeMigrations } from './testing/tes
 const adminUrl = process.env.PG_TEST_URL;
 const describeDb = adminUrl ? describe : describe.skip;
 
-/** Примеры README исполняются на настоящем Postgres: «компилируется» ещё не значит «работает». */
-describeDb('примеры README на настоящей базе [нужен PG_TEST_URL]', () => {
+/** README examples run on a real Postgres: "compiles" does not yet mean "works". */
+describeDb('README examples on a real database [needs PG_TEST_URL]', () => {
   let database: { url: string; drop(): Promise<void> };
   let folder: string;
 
@@ -51,7 +51,7 @@ describeDb('примеры README на настоящей базе [нужен P
     }
   };
 
-  it('quick-start: обе миграции применены (вторая — вне транзакции), повторный запуск ничего не делает', async () => {
+  it('quick-start: both migrations applied (the second outside a transaction), a repeated run does nothing', async () => {
     const lines: string[] = [];
     const first = await migrate(database.url, folder, (line) => lines.push(line));
     expect(first.steps.map((step) => ({ tags: step.tags, kind: step.kind }))).toEqual([
@@ -63,7 +63,7 @@ describeDb('примеры README на настоящей базе [нужен P
     expect(again.steps).toEqual([]);
   });
 
-  it('schema-per-tenant: миграции применены в каждой схеме арендатора', async () => {
+  it('schema-per-tenant: migrations applied in every tenant schema', async () => {
     const plainFolder = writeMigrations([
       { tag: '0000_notes', statements: ['CREATE TABLE notes (id serial PRIMARY KEY, body text)'] },
     ]);

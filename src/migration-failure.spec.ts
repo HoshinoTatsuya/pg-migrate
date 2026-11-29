@@ -2,65 +2,65 @@ import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { migrationFailure } from './migration-failure';
 
 /**
- * Причина отказа миграции доходит до текста ошибки: точка входа деплоя пишет в
- * лог только `message`, а Drizzle кладёт туда SQL, а причину — в `cause`.
+ * The migration failure cause reaches the error text: the deploy entry point logs
+ * only `message`, and Drizzle puts the SQL there and the cause into `cause`.
  */
 describe('migrationFailure', () => {
   const drizzleFailure = (cause: unknown): Error =>
     new Error('Failed query: DO $$ … $$\nparams: ', { cause });
 
-  it('сообщение, detail и hint ошибки базы — в тексте; SQL оператора — нет', () => {
-    const database = Object.assign(new Error('зона сессии миграции «UTC»'), {
-      detail: 'строки есть',
-      hint: 'проверьте SHOW timezone',
+  it('message, detail and hint of the database error are in the text; the statement SQL is not', () => {
+    const database = Object.assign(new Error('migration session time zone "UTC"'), {
+      detail: 'rows exist',
+      hint: 'check SHOW timezone',
     });
 
     const failure = migrationFailure(drizzleFailure(database));
 
     expect(failure.message).toBe(
-      'Миграции не применены: зона сессии миграции «UTC»\nподробности: строки есть\nподсказка: проверьте SHOW timezone',
+      'Migrations not applied: migration session time zone "UTC"\ndetail: rows exist\nhint: check SHOW timezone',
     );
     expect(failure.message).not.toContain('Failed query');
     expect((failure.cause as Error).cause).toBe(database);
   });
 
-  it('ошибка без cause (отказ подключения) — её собственное сообщение', () => {
+  it('an error without cause (connection refusal): its own message', () => {
     expect(migrationFailure(new Error('connect ECONNREFUSED')).message).toBe(
-      'Миграции не применены: connect ECONNREFUSED',
+      'Migrations not applied: connect ECONNREFUSED',
     );
   });
 
-  // Postgres на истёкший lock_timeout отвечает одной строкой без таблицы и без
-  // держателя; без подсказки оператор не отличит это от сбоя базы.
-  it('отказ по lock_timeout (55P03) — с подсказкой: кто держит, что повтор безопасен, потолок вызывающего', () => {
+  // On an expired lock_timeout Postgres answers with one line, without a table and without
+  // a holder; without a hint the operator cannot tell it from a database failure.
+  it('lock_timeout refusal (55P03) comes with a hint: who holds it, that repeating is safe, the caller ceiling', () => {
     const database = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
 
     const lines = migrationFailure(drizzleFailure(database), 12_345).message.split('\n');
 
-    expect(lines[0]).toBe('Миграции не применены: canceling statement due to lock timeout');
+    expect(lines[0]).toBe('Migrations not applied: canceling statement due to lock timeout');
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain('дольше 12345 мс');
-    expect(lines[1]).toContain('повтор безопасен');
+    expect(lines[1]).toContain('longer than 12345 ms');
+    expect(lines[1]).toContain('repeating is safe');
     expect(lines[1]).toContain('FROM pg_stat_activity');
   });
 
-  it('без потолка вызывающего — потолок по умолчанию', () => {
+  it('without a caller ceiling: the default ceiling', () => {
     const database = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
 
     expect(migrationFailure(drizzleFailure(database)).message).toContain(
-      `дольше ${MIGRATE_DEFAULTS.LOCK_TIMEOUT_MS} мс`,
+      `longer than ${MIGRATE_DEFAULTS.LOCK_TIMEOUT_MS} ms`,
     );
   });
 
-  it('подсказка про блокировку — только у 55P03, а не у любого кода', () => {
+  it('the lock hint is only for 55P03, not for any code', () => {
     const database = Object.assign(new Error('duplicate key value'), { code: '23505' });
 
     expect(migrationFailure(drizzleFailure(database)).message).toBe(
-      'Миграции не применены: duplicate key value',
+      'Migrations not applied: duplicate key value',
     );
   });
 
-  it('не Error — строкой, а не пропадает', () => {
-    expect(migrationFailure('обрыв').message).toBe('Миграции не применены: обрыв');
+  it('a non-Error becomes a string instead of getting lost', () => {
+    expect(migrationFailure('disconnect').message).toBe('Migrations not applied: disconnect');
   });
 });

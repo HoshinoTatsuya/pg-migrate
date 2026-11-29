@@ -21,8 +21,8 @@ const migration = (tag: string, when: number, header = ''): PendingMigration => 
   directives: readDirectives(tag, `${header}\nSELECT 1`),
 });
 
-describe('заголовок файла миграции', () => {
-  it('вид, порции и фаза; без заголовка — транзакция', () => {
+describe('migration file header', () => {
+  it('kind, batches and phase; no header means a transaction', () => {
     expect(readDirectives('a', 'CREATE TABLE x ()')).toEqual({
       kind: STEP_KIND.transaction,
       batchSize: undefined,
@@ -41,28 +41,28 @@ describe('заголовок файла миграции', () => {
     expect(
       readDirectives('a', '-- pg-migrate:batched batch=10 pause=0\n-- pg-migrate:phase=contract\nUPDATE x'),
     ).toEqual({ kind: STEP_KIND.batched, batchSize: 10, pauseMs: 0, phase: 'contract' });
-    // Обычный комментарий заканчивает заголовок: директива после него не читается.
-    expect(readDirectives('a', '-- комментарий\n-- pg-migrate:no-transaction\nX').kind).toBe(
+    // An ordinary comment ends the header: a directive after it is not read.
+    expect(readDirectives('a', '-- comment\n-- pg-migrate:no-transaction\nX').kind).toBe(
       STEP_KIND.transaction,
     );
   });
 
   it.each([
-    ['-- pg-migrate:no-transation', 'незнакомая директива'],
-    ['-- pg-migrate:batched batch=0', 'параметр «batch=0»'],
-    ['-- pg-migrate:batched size=10', 'параметр «size=10»'],
-    ['-- pg-migrate:batched pause=-1', 'параметр «pause=-1»'],
-    ['-- pg-migrate:phase=later', 'фаза — expand | contract'],
-    ['-- pg-migrate:no-transaction now', 'незнакомая директива'],
-  ])('%s — отказ', (header, reason) => {
+    ['-- pg-migrate:no-transation', 'unknown directive'],
+    ['-- pg-migrate:batched batch=0', 'parameter "batch=0"'],
+    ['-- pg-migrate:batched size=10', 'parameter "size=10"'],
+    ['-- pg-migrate:batched pause=-1', 'parameter "pause=-1"'],
+    ['-- pg-migrate:phase=later', 'phase must be expand | contract'],
+    ['-- pg-migrate:no-transaction now', 'unknown directive'],
+  ])('%s is refused', (header, reason) => {
     expect(() => readDirectives('0001_x', `${header}\nSELECT 1`)).toThrow(
-      `миграция 0001_x: «${header}» — ${reason}`,
+      `migration 0001_x: "${header}" — ${reason}`,
     );
   });
 });
 
-describe('нарезка на шаги', () => {
-  it('без пометок — один шаг; с пометкой — транзакционные подряд одним шагом, помеченная своим', () => {
+describe('step split', () => {
+  it('no markers: one step; with a marker: transactional ones in a row in one step, the marked one in its own', () => {
     const a = migration('a', 1);
     const b = migration('b', 2);
     const c = migration('c', 3, '-- pg-migrate:no-transaction');
@@ -89,18 +89,18 @@ describe('нарезка на шаги', () => {
     expect(planSteps([], { transactionPerMigration: false, phase: undefined }).steps).toEqual([]);
   });
 
-  it('неупорядоченные метки — отказ только при нарезке (равные — тоже)', () => {
+  it('unordered timestamps are refused only when splitting into steps (equal ones too)', () => {
     const unordered = [migration('a', 2), migration('b', 1)];
     expect(planSteps(unordered, { transactionPerMigration: false, phase: undefined }).steps).toHaveLength(1);
     expect(() => planSteps(unordered, { transactionPerMigration: true, phase: undefined })).toThrow(
-      'метки миграций не по порядку: b (when 1) не новее a (when 2)',
+      'migration timestamps out of order: b (when 1) is not newer than a (when 2)',
     );
     expect(() =>
       planSteps([migration('a', 2), migration('b', 2)], { transactionPerMigration: true, phase: undefined }),
-    ).toThrow('не по порядку');
+    ).toThrow('out of order');
   });
 
-  it('фазы: expand откладывает с первой contract; contract первой в списке — без отказа', () => {
+  it('phases: expand defers from the first contract one; contract first in the list is not refused', () => {
     const contract = migration('c', 2, '-- pg-migrate:phase=contract');
     const { steps, deferred } = planSteps([migration('a', 1), contract, migration('d', 3)], {
       transactionPerMigration: false,
@@ -117,15 +117,15 @@ describe('нарезка на шаги', () => {
   });
 });
 
-describe('пауза повтора и отказ мигратора', () => {
-  it('retryPauseMs: доля от backoffMs × 2^(попытка−1), не выше потолка таймера', () => {
+describe('retry pause and migrator failure', () => {
+  it('retryPauseMs: a fraction of backoffMs × 2^(attempt−1), not above the timer ceiling', () => {
     expect(retryPauseMs(1, 100, () => 1)).toBe(100);
     expect(retryPauseMs(3, 100, () => 0.5)).toBe(200);
     expect(retryPauseMs(2, 100, () => 0)).toBe(0);
     expect(retryPauseMs(60, 1_000, () => 1)).toBe(TIMER_LIMIT.MAX_DELAY_MS);
   });
 
-  it('migrationFailure: шаг и правда о сделанном по его виду; пустые detail и hint — без строк', () => {
+  it('migrationFailure: the step and the truth about what was done by its kind; empty detail and hint give no lines', () => {
     const database = Object.assign(new Error('canceling statement due to lock timeout'), {
       code: '55P03',
       detail: '',
@@ -139,34 +139,34 @@ describe('пауза повтора и отказ мигратора', () => {
       ),
       100,
     ).message.split('\n');
-    expect(outside[0]).toBe('Миграции не применены: canceling statement due to lock timeout');
-    expect(outside[1]).toBe('миграция: 0001_idx (вне транзакции)');
-    expect(outside[2]).toContain('Шаг вне транзакции не откатывается');
-    expect(outside[2]).not.toContain('откачена целиком');
+    expect(outside[0]).toBe('Migrations not applied: canceling statement due to lock timeout');
+    expect(outside[1]).toBe('migration: 0001_idx (outside a transaction)');
+    expect(outside[2]).toContain('A step outside a transaction is not rolled back');
+    expect(outside[2]).not.toContain('rolled back entirely');
     expect(outside).toHaveLength(3);
     const inside = migrationFailure(
       new MigrationStepError(['0002_col'], STEP_KIND.transaction, database),
       100,
     );
-    expect(inside.message).toContain('миграция: 0002_col (в транзакции)');
-    expect(inside.message).toContain('откачена целиком');
+    expect(inside.message).toContain('migration: 0002_col (in a transaction)');
+    expect(inside.message).toContain('rolled back entirely');
     const left = migrationFailure(
       new MigrationStepError(['0001_idx'], STEP_KIND.noTransaction, database, [
         { schema: 's', index: 'i"x', table: 't' },
       ]),
     );
-    expect(left.message).toContain('оставлены INVALID-индексы: s.i"x (таблица t)');
+    expect(left.message).toContain('INVALID indexes left: s.i"x (table t)');
     expect(left.message).toContain('DROP INDEX CONCURRENTLY "s"."i""x"');
   });
 
-  it('abortableDelay: отмена снимает таймер — цикл событий не держится до срабатывания', async () => {
+  it('abortableDelay: cancellation clears the timer, the event loop is not held until it fires', async () => {
     jest.useFakeTimers();
     try {
       const controller = new AbortController();
       const pending = abortableDelay(60_000, controller.signal);
       expect(jest.getTimerCount()).toBe(1);
-      controller.abort(new Error('стоп'));
-      await expect(pending).rejects.toThrow('стоп');
+      controller.abort(new Error('stop'));
+      await expect(pending).rejects.toThrow('stop');
       expect(jest.getTimerCount()).toBe(0);
     } finally {
       jest.useRealTimers();
@@ -174,27 +174,27 @@ describe('пауза повтора и отказ мигратора', () => {
   });
 });
 
-describe('проверка опций до лока', () => {
-  const base = { lockKey: 'k', migrationsFolder: '/нет', log: () => undefined };
+describe('options check before the lock', () => {
+  const base = { lockKey: 'k', migrationsFolder: '/missing', log: () => undefined };
 
   it.each([
-    [{ lockKey: '' }, 'lockKey пуст'],
-    [{ lockKey: '   ' }, 'lockKey пуст'],
-    [{ lockKey: 'k ' }, 'пробелами по краям'],
-    [{ schema: ' ' }, 'schema пуст'],
-    [{ migrationsSchema: '' }, 'migrationsSchema пуст'],
-    [{ invalidIndexSchemas: ['ok', ' '] }, 'invalidIndexSchemas: пустое имя схемы'],
-    [{ noTransactionLockTimeoutMs: 0 }, 'noTransactionLockTimeoutMs — целое больше нуля'],
+    [{ lockKey: '' }, 'lockKey is empty'],
+    [{ lockKey: '   ' }, 'lockKey is empty'],
+    [{ lockKey: 'k ' }, 'leading or trailing spaces'],
+    [{ schema: ' ' }, 'schema is empty'],
+    [{ migrationsSchema: '' }, 'migrationsSchema is empty'],
+    [{ invalidIndexSchemas: ['ok', ' '] }, 'invalidIndexSchemas: empty schema name'],
+    [{ noTransactionLockTimeoutMs: 0 }, 'noTransactionLockTimeoutMs must be an integer greater than zero'],
     [{ lockTimeoutRetry: { attempts: 1, backoffMs: -1 } }, 'lockTimeoutRetry'],
     [{ lockTimeoutRetry: { attempts: 1, backoffMs: TIMER_LIMIT.MAX_DELAY_MS + 1 } }, 'lockTimeoutRetry'],
     [{ lockPollMs: TIMER_LIMIT.MAX_DELAY_MS + 1 }, 'lockPollMs'],
-    [{ phase: 'later' }, 'phase — expand | contract'],
+    [{ phase: 'later' }, 'phase must be expand | contract'],
     [{ slowMigrationMs: 0 }, 'slowMigrationMs'],
-  ])('%p — отказ', (patch, reason) => {
+  ])('%p is refused', (patch, reason) => {
     expect(() => resolveMigrateSettings({ ...base, ...(patch as object) })).toThrow(reason);
   });
 
-  it('границы допустимого принимаются; схемы INVALID-проверки — без повторов', () => {
+  it('the bounds of the allowed range are accepted; INVALID check schemas have no repeats', () => {
     const settings = resolveMigrateSettings({
       ...base,
       lockTimeoutRetry: { attempts: 1, backoffMs: TIMER_LIMIT.MAX_DELAY_MS },
@@ -208,7 +208,7 @@ describe('проверка опций до лока', () => {
   });
 });
 
-describe('сверка типов и блокировки операторов', () => {
+describe('type comparison and statement locks', () => {
   it.each([
     ['varchar(128)', 'character varying(128)'],
     ['timestamp (0) with time zone', 'timestamp(0) with time zone'],
@@ -218,7 +218,7 @@ describe('сверка типов и блокировки операторов',
     ['bigserial', 'bigint'],
     ['"public"."my_enum"', 'my_enum'],
     ['text[]', 'text[]'],
-    // format_type печатает без пробела: прежнее ожидание закрепляло ложный column-type.
+    // format_type prints without a space: the previous expectation pinned a false column-type.
     ['numeric(10, 2)', 'numeric(10,2)'],
   ])('%s → %s', (input, output) => {
     expect(normalizeColumnType(input)).toBe(output);

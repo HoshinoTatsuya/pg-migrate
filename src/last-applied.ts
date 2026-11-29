@@ -3,7 +3,7 @@ import type { Client } from 'pg';
 import { quoteIdent } from './quote-ident';
 import type { JournalLocation } from './types/journal-location.type';
 
-/** Метка последней применённой миграции (как её берёт drizzle); журнала нет — минус бесконечность. */
+/** Timestamp of the last applied migration (as drizzle takes it); no journal means minus infinity. */
 export async function lastApplied(client: Client, journal: JournalLocation): Promise<number> {
   const qualified = `${quoteIdent(journal.schema)}.${quoteIdent(journal.table)}`;
   const exists = await client.query<{ journal: string | null }>('SELECT to_regclass($1) AS journal', [

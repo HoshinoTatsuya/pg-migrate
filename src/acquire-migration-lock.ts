@@ -7,11 +7,11 @@ import { describeLockHolder } from './describe-lock-holder';
 import type { MigrateOptions } from './types/migrate-options.type';
 
 /**
- * Advisory-лок миграций с потолком ожидания. Ждущий запуск таблиц не держит,
- * поэтому `lock_timeout` к нему не применяется (иначе он отказал бы, пока
- * первый честно работает), но бессрочно ждать нельзя: держатель может быть
- * зависшей сессией упавшего хоста. Каждые LOCK_REPORT_EVERY_MS — строка с
- * держателем (pid, приложение, состояние, начало), по потолку — отказ с ним же.
+ * Migration advisory lock with a wait ceiling. A waiting run holds no tables,
+ * so `lock_timeout` does not apply to it (otherwise it would refuse while the
+ * first one is honestly working), but it must not wait forever: the holder may be
+ * a hung session of a crashed host. Every LOCK_REPORT_EVERY_MS a line with the
+ * holder (pid, application, state, start); at the ceiling, a refusal naming it.
  */
 export async function acquireMigrationLock(
   client: Client,
@@ -34,12 +34,14 @@ export async function acquireMigrationLock(
     const holder = await describeLockHolder(client, options.lockKey, hash);
     if (waited >= waitMs) {
       throw new Error(
-        `Миграции не применены: лок миграций «${options.lockKey}» занят дольше ${waitMs} мс — ${holder}. ` +
-          'Если держатель завис: SELECT pg_terminate_backend(<pid>) и повторить деплой.',
+        `Migrations not applied: migration lock "${options.lockKey}" held longer than ${waitMs} ms — ${holder}. ` +
+          'If the holder is hung: SELECT pg_terminate_backend(<pid>) and repeat the deploy.',
       );
     }
     if (Date.now() - reportedAt >= MIGRATE_DEFAULTS.LOCK_REPORT_EVERY_MS) {
-      options.log(`жду лок миграций «${options.lockKey}» (${Math.round(waited / 1000)} с): ${holder}`);
+      options.log(
+        `waiting for migration lock "${options.lockKey}" (${Math.round(waited / 1000)} s): ${holder}`,
+      );
       reportedAt = Date.now();
     }
     await abortableDelay(pollMs, options.signal);

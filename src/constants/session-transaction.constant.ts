@@ -1,8 +1,8 @@
 /**
- * В каком состоянии хук оставил сессию мигратора перед уборкой. `failed` —
- * прерванная транзакция (25P02): в ней не проходят ни RESET, ни снятие лока,
- * `open` — незавершённая: RESET в ней откатится вместе с ней. `unknown` —
- * сессия не ответила (обрыв), уборка всё равно пробует каждый шаг.
+ * The state in which the hook left the migrator session before cleanup. `failed`:
+ * an aborted transaction (25P02): neither RESET nor lock release pass in it;
+ * `open`: an unfinished one: RESET in it is rolled back together with it. `unknown`:
+ * the session did not answer (disconnect), the cleanup still tries every step.
  */
 export const SESSION_TRANSACTION = {
   none: 'none',

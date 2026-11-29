@@ -198,7 +198,7 @@ ALTER TABLE items DROP COLUMN legacy_status
 
 План без применения для `deploy --plan`: шаги (в транзакции / вне / порциями), операторы и блокировка каждого
 (`classifyStatementLock`: `CREATE INDEX` — SHARE, останавливает запись; `CONCURRENTLY` — SHARE UPDATE EXCLUSIVE;
-`ALTER TABLE` — ACCESS EXCLUSIVE; незнакомое — «не классифицировано», а не «безопасно»), отложенные contract-миграции.
+`ALTER TABLE` — ACCESS EXCLUSIVE; незнакомое — «not classified», а не «безопасно»), отложенные contract-миграции.
 Только чтение журнала, без лока.
 
 ### `detectSchemaDrift(client, { migrationsFolder, schema?, ignoreTables?, migrationsSchema?, migrationsTable? })`
@@ -285,7 +285,7 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 ### Ошибки, константы и типы
 
-Тексты ошибок сейчас на русском; сверяйте класс и поля.
+Тексты ошибок на английском; сверяйте класс и поля, а не текст.
 
 | Класс | Когда | Поля |
 |---|---|---|
@@ -328,7 +328,7 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 Закрыт по умолчанию и, где возможно, до любых изменений: незнакомая директива заголовка, нецифровой параметр, пустой
 ключ лока, неверные опции времени, INVALID-индекс, пропущенная или неупорядоченная миграция, лок у чужой сессии, хук,
 оставивший транзакцию, — каждое это отказ с причиной, а не предупреждение. Незнакомый оператор классификация
-блокировок называет «не классифицировано», а не «безопасно».
+блокировок называет «not classified», а не «безопасно».
 
 ## Тесты и разработка
 

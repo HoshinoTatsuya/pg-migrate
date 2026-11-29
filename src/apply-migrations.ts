@@ -11,15 +11,15 @@ import type { ApplyContext } from './types/apply-context.type';
 import type { StepReport } from './types/step-report.type';
 
 /**
- * Применяет ожидающие миграции шагами (`planSteps`): транзакционные — тем же
- * `dialect.migrate`, что `migrate` drizzle (одной транзакцией на шаг, хэши и
- * журнал drizzle), помеченные — вне транзакции (`runNoTransactionStep`) или
- * порциями (`runBatchedStep`). Без пометок и без `transactionPerMigration` —
- * ровно одна транзакция drizzle на все ожидающие, как до 0.4.0.
+ * Applies pending migrations in steps (`planSteps`): transactional ones with the same
+ * `dialect.migrate` as drizzle's `migrate` (one transaction per step, drizzle hashes and
+ * journal), marked ones outside a transaction (`runNoTransactionStep`) or
+ * in batches (`runBatchedStep`). Without marks and without `transactionPerMigration`:
+ * exactly one drizzle transaction for all pending ones, as before 0.4.0.
  *
- * Каждый шаг — строка в лог с длительностью; дольше `slowMigrationMs` —
- * предупреждение. Отказ шага — `MigrationStepError` (какие миграции, каким
- * способом), исходный отказ — в `cause`.
+ * Every step is a log line with its duration; longer than `slowMigrationMs`, a
+ * warning. A step failure is a `MigrationStepError` (which migrations, which
+ * way), the original failure is in `cause`.
  */
 export async function applyMigrations(
   client: Client,
@@ -33,12 +33,12 @@ export async function applyMigrations(
   });
   if (deferred.length > 0) {
     context.log(
-      `фаза expand: отложены до фазы contract — ${deferred.map((migration) => migration.tag).join(', ')}`,
+      `phase expand: deferred until phase contract — ${deferred.map((migration) => migration.tag).join(', ')}`,
     );
   }
   if (steps.some((step) => step.kind !== STEP_KIND.transaction)) {
-    // Журнал drizzle заводит сам в транзакционном шаге; шагу вне транзакции
-    // он нужен до первой записи: пустой прогон заводит схему и таблицу.
+    // drizzle creates the journal itself in a transactional step; a step outside a transaction
+    // needs it before the first write: an empty run creates the schema and the table.
     await drizzleMigrate(client, [], context.journal);
   }
   const reports: StepReport[] = [];
@@ -66,20 +66,20 @@ export async function applyMigrations(
           batched = await runBatchedStep(client, single, context);
         }
       } catch (error) {
-        // Любой отказ шага — с тегом и видом: и проверка INVALID до операторов,
-        // и потолок сессии, и запись в журнал после них.
+        // Any step failure carries the tag and the kind: the INVALID check before the statements,
+        // the session ceiling, and the journal write after them alike.
         throw error instanceof MigrationStepError ? error : new MigrationStepError(tags, step.kind, error);
       }
     }
     const durationMs = performance.now() - started;
     reports.push({ tags, kind: step.kind, durationMs, ...batched });
     context.log(
-      `применено: ${tags.join(', ')} (${step.kind}) за ${Math.round(durationMs)} мс` +
-        (batched === undefined ? '' : `, порций ${batched.batches}, строк ${batched.rows}`),
+      `applied: ${tags.join(', ')} (${step.kind}) in ${Math.round(durationMs)} ms` +
+        (batched === undefined ? '' : `, batches ${batched.batches}, rows ${batched.rows}`),
     );
     if (durationMs >= context.slowMigrationMs) {
       context.log(
-        `медленная миграция: ${tags.join(', ')} — ${Math.round(durationMs)} мс (порог ${context.slowMigrationMs} мс)`,
+        `slow migration: ${tags.join(', ')} — ${Math.round(durationMs)} ms (threshold ${context.slowMigrationMs} ms)`,
       );
     }
   }

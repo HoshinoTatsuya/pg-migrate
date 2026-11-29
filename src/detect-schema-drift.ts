@@ -15,24 +15,24 @@ import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 import type { SchemaDrift } from './types/schema-drift.type';
 
 /**
- * Сверка живой базы со снимком drizzle-kit (`meta/<idx>_snapshot.json`)
- * последней миграции каталога, ПРИМЕНЁННОЙ в базе (после фазы expand
- * contract-миграции ещё не применены, и снимок последней записи журнала описывал
- * бы схему, которой нет): таблицы, колонки (тип, NOT NULL, наличие DEFAULT),
- * индексы (в том числе INVALID) и ограничения (первичный ключ, UNIQUE, внешние
- * ключи, CHECK) схем, которые знает снимок. Ручная правка на проде (колонка,
- * индекс, снятый NOT NULL или PRIMARY KEY) иначе невидима до следующей
- * сломанной миграции. Только чтение каталога.
+ * Compares the live database with the drizzle-kit snapshot (`meta/<idx>_snapshot.json`)
+ * of the last folder migration APPLIED in the database (after phase expand
+ * the contract migrations are not applied yet, and the snapshot of the last journal entry would describe
+ * a schema that does not exist): tables, columns (type, NOT NULL, presence of DEFAULT),
+ * indexes (including INVALID) and constraints (primary key, UNIQUE, foreign
+ * keys, CHECK) of the schemas the snapshot knows. A manual change in production (a column,
+ * an index, a dropped NOT NULL or PRIMARY KEY) is otherwise invisible until the next
+ * broken migration. Reads the catalog only.
  *
- * Таблицы снимка без схемы — в `options.schema` (по умолчанию `public`): так
- * сверяется схема арендатора, мигрированная `runMigrationsForSchemas`.
+ * Snapshot tables without a schema go to `options.schema` (default `public`): that is how
+ * a tenant schema migrated by `runMigrationsForSchemas` is checked.
  *
- * Пределы: DEFAULT сравнивается наличием, а не выражением (`now()` в снимке и
- * `now()` / `CURRENT_TIMESTAMP` в каталоге — одно и то же); тип — после
- * нормализации синонимов (`varchar` → `character varying`, serial → integer);
- * ограничения — по именам (первичный ключ — по колонкам), не по определению.
- * Индексы ограничений (первичный ключ, UNIQUE) лишними индексами не считаются —
- * они сверяются как ограничения.
+ * Limits: DEFAULT is compared by presence, not by expression (`now()` in the snapshot and
+ * `now()` / `CURRENT_TIMESTAMP` in the catalog are the same); the type after
+ * synonym normalization (`varchar` → `character varying`, serial → integer);
+ * constraints by name (the primary key by columns), not by definition.
+ * Constraint indexes (primary key, UNIQUE) are not counted as extra indexes:
+ * they are checked as constraints.
  */
 export async function detectSchemaDrift(client: Client, options: DriftOptions): Promise<SchemaDrift[]> {
   const journalFile = readJournalFile(options.migrationsFolder);
@@ -150,8 +150,8 @@ export async function detectSchemaDrift(client: Client, options: DriftOptions): 
         drift.push({
           kind: 'column-default',
           object,
-          expected: wantDefault ? 'DEFAULT' : 'без DEFAULT',
-          actual: actual.has_default ? 'DEFAULT' : 'без DEFAULT',
+          expected: wantDefault ? 'DEFAULT' : 'no DEFAULT',
+          actual: actual.has_default ? 'DEFAULT' : 'no DEFAULT',
         });
       }
     }
@@ -178,16 +178,16 @@ export async function detectSchemaDrift(client: Client, options: DriftOptions): 
         continue;
       }
       if (!actual.valid) {
-        // INVALID-индекс (отказ CREATE INDEX CONCURRENTLY) запросам не служит, а
-        // уникальность не держит — по имени он есть, по сути нет.
+        // An INVALID index (a failed CREATE INDEX CONCURRENTLY) serves no queries and
+        // does not enforce uniqueness: it exists by name, not in substance.
         drift.push({ kind: 'index-invalid', object, expected: 'VALID', actual: 'INVALID' });
       }
       if ((declaredIndex.isUnique === true) !== actual.unique) {
         drift.push({
           kind: 'index-uniqueness',
           object,
-          expected: declaredIndex.isUnique === true ? 'UNIQUE' : 'не UNIQUE',
-          actual: actual.unique ? 'UNIQUE' : 'не UNIQUE',
+          expected: declaredIndex.isUnique === true ? 'UNIQUE' : 'not UNIQUE',
+          actual: actual.unique ? 'UNIQUE' : 'not UNIQUE',
         });
       }
     }

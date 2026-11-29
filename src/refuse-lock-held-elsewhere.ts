@@ -3,11 +3,11 @@ import type { Client } from 'pg';
 import { LOCK_KEY_SQL, type LockKeyHash } from './constants/lock-key-hash.constant';
 
 /**
- * Лок миграций обязан держать ЭТА сессия. Под пулером в transaction mode
- * (PgBouncer, Odyssey) соседние запросы уходят в разные соединения сервера:
- * сессионный advisory-лок остаётся на чужом соединении, а миграции идут без
- * него — два мигратора применяли бы одно и то же. Обнаруживается одним
- * запросом сразу после взятия.
+ * THIS session must hold the migration lock. Behind a pooler in transaction mode
+ * (PgBouncer, Odyssey), neighbouring queries go to different server connections:
+ * the session advisory lock stays on another connection, and migrations run without
+ * it, so two migrators would apply the same thing. Detected with one
+ * query right after taking it.
  */
 export async function refuseLockHeldElsewhere(
   client: Client,
@@ -24,9 +24,9 @@ export async function refuseLockHeldElsewhere(
   );
   if (rows[0]?.held !== true) {
     throw new Error(
-      `Миграции не применены: лок миграций «${lockKey}» взят, но не этой сессией — соединение идёт через ` +
-        'пулер в transaction mode (PgBouncer, Odyssey), и запросы попадают в разные соединения сервера. ' +
-        'Мигратору нужно прямое соединение с базой или пулер в session mode.',
+      `Migrations not applied: migration lock "${lockKey}" is taken, but not by this session — the connection goes through ` +
+        'a pooler in transaction mode (PgBouncer, Odyssey), and queries land on different server connections. ' +
+        'The migrator needs a direct database connection or a pooler in session mode.',
     );
   }
 }

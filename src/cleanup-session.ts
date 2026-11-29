@@ -5,18 +5,18 @@ import { SESSION_TRANSACTION } from './constants/session-transaction.constant';
 import { sessionTransaction } from './session-transaction';
 
 /**
- * RESET потолков сессии и снятие лока: клиент может быть не последним
- * пользователем сессии. Уборка не должна затирать причину отказа: при обрыве
- * соединения посреди миграции RESET бросал «not queryable», и наружу уходила
- * она, а не текст migrationFailure (внешний аудит 13.11.2026). Поэтому при
- * исходной ошибке отказ уборки проглатывается (лок снимет сервер вместе с
- * сессией); без исходной — это и есть ошибка вызова.
+ * RESET of the session ceilings and lock release: the client may not be the last
+ * user of the session. The cleanup must not overwrite the failure cause: when the
+ * connection broke in the middle of a migration, RESET threw "not queryable", and that
+ * is what came out instead of the migrationFailure text (external audit 13.11.2026). So when
+ * there is an original error, a cleanup failure is swallowed (the server releases the lock together
+ * with the session); without an original one, it is the call's error.
  *
- * Хук мог оставить транзакцию: в прерванной (25P02) не проходит ни один шаг
- * уборки, и лок оставался за сессией, которую вызывающий использует дальше; в
- * открытой RESET откатился бы вместе с ней. Такая транзакция откатывается
- * первой, а без исходной ошибки это отказ: работа хука в ней не записана.
- * Каждый шаг пробуется, даже если предыдущий упал, — снятие лока последним.
+ * A hook may have left a transaction open: in an aborted one (25P02) no cleanup step
+ * passes, and the lock stayed with a session the caller keeps using; in an
+ * open one RESET would be rolled back together with it. Such a transaction is rolled back
+ * first, and without an original error that is a refusal: the hook's work in it was not saved.
+ * Every step is tried even if the previous one failed; the lock is released last.
  */
 export async function cleanupSession(
   client: Client,
@@ -47,8 +47,8 @@ export async function cleanupSession(
   }
   if (leftTransaction) {
     throw new Error(
-      `Миграции применены, но afterMigrate оставил ${state === SESSION_TRANSACTION.failed ? 'прерванную' : 'незавершённую'} ` +
-        'транзакцию: она откатана, её изменения не записаны. Хук обязан сам завершать свои транзакции (COMMIT/ROLLBACK).',
+      `Migrations applied, but afterMigrate left an ${state === SESSION_TRANSACTION.failed ? 'aborted' : 'unfinished'} ` +
+        'transaction: it was rolled back, its changes were not saved. The hook must finish its own transactions (COMMIT/ROLLBACK).',
     );
   }
   if (failures.length > 0) {

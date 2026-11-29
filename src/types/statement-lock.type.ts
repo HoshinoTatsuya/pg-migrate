@@ -1,6 +1,6 @@
-/** Какую блокировку оператор берёт на существующую таблицу и что она останавливает. */
+/** Which lock a statement takes on an existing table and what it blocks. */
 export interface StatementLock {
-  /** Режим блокировки Postgres; `undefined` — не классифицировано (проверять вручную). */
+  /** Postgres lock mode; `undefined` means not classified (check by hand). */
   readonly mode: string | undefined;
   readonly blocksWrites: boolean;
   readonly blocksReads: boolean;

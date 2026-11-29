@@ -5,15 +5,15 @@ import { sqlWithoutLiterals } from './sql-without-literals';
 import type { StatementLock } from './types/statement-lock.type';
 
 /**
- * Блокировка оператора миграции по правилам `STATEMENT_LOCK_RULES`; комментарии,
- * директивы и содержимое строк — не в счёт. Составной `ALTER TABLE t a, b` — каждое действие
- * отдельно, итог — сильнейший режим, «останавливает» — если останавливает хоть
- * одно, пояснения — всех: `… VALIDATE CONSTRAINT c, ADD COLUMN x` иначе выглядел
- * бы проверкой без остановки записи, хотя ADD COLUMN берёт ACCESS EXCLUSIVE.
+ * Lock of a migration statement by the `STATEMENT_LOCK_RULES`; comments,
+ * directives and string contents do not count. A compound `ALTER TABLE t a, b`: each action
+ * separately, the result is the strongest mode, "blocks" if at least one
+ * blocks, the notes of all of them: otherwise `… VALIDATE CONSTRAINT c, ADD COLUMN x` would look
+ * like a check that does not stop writes, although ADD COLUMN takes ACCESS EXCLUSIVE.
  */
 export function classifyStatementLock(statement: string): StatementLock {
-  // Без комментариев И строк: `DEFAULT 'VALIDATE CONSTRAINT x'` — данные, а не
-  // действие (прежде такая строка делала ADD COLUMN «проверкой без остановки записи»).
+  // Without comments AND strings: `DEFAULT 'VALIDATE CONSTRAINT x'` is data, not
+  // an action (previously such a string made ADD COLUMN "a check that does not stop writes").
   const text = sqlWithoutLiterals(statement).trim();
   const locks = alterTableActions(text).map(classifyStatementAction);
   const [first] = locks;
@@ -25,7 +25,7 @@ export function classifyStatementLock(statement: string): StatementLock {
       mode: undefined,
       blocksWrites: false,
       blocksReads: false,
-      note: 'не классифицировано — проверить вручную',
+      note: 'not classified — check by hand',
     };
   }
   const strength = (lock: StatementLock): number => LOCK_MODE_STRENGTH.indexOf(lock.mode as string);

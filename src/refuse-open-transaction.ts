@@ -4,10 +4,10 @@ import { SESSION_TRANSACTION } from './constants/session-transaction.constant';
 import { sessionTransaction } from './session-transaction';
 
 /**
- * Хук вернулся, оставив транзакцию сессии открытой или прерванной, — отказ до
- * миграций: транзакционный шаг drizzle пошёл бы внутри неё (его COMMIT
- * зафиксировал бы и работу хука), шаг вне транзакции — отказ 25001, а в
- * прерванной не прошёл бы ни один. Транзакцию откатит уборка сессии.
+ * The hook returned leaving the session transaction open or aborted: a refusal before
+ * the migrations: a drizzle transactional step would run inside it (its COMMIT
+ * would also commit the hook's work), a step outside a transaction would fail with 25001, and in
+ * an aborted one none would pass. The session cleanup rolls the transaction back.
  */
 export async function refuseOpenTransaction(client: Client, hook: string): Promise<void> {
   const failures: unknown[] = [];
@@ -17,9 +17,9 @@ export async function refuseOpenTransaction(client: Client, hook: string): Promi
   }
   if (state === SESSION_TRANSACTION.open || state === SESSION_TRANSACTION.failed) {
     throw new Error(
-      `Миграции не применены: ${hook} оставил ${state === SESSION_TRANSACTION.failed ? 'прерванную' : 'незавершённую'} ` +
-        'транзакцию — миграции пошли бы внутри неё. Хук обязан сам завершать свои транзакции (COMMIT/ROLLBACK); ' +
-        'она откатана.',
+      `Migrations not applied: ${hook} left an ${state === SESSION_TRANSACTION.failed ? 'aborted' : 'unfinished'} ` +
+        'transaction — the migrations would run inside it. The hook must finish its own transactions (COMMIT/ROLLBACK); ' +
+        'it was rolled back.',
     );
   }
 }

@@ -1,7 +1,7 @@
 import type { PendingMigration } from './pending-migration.type';
 import type { StepKind } from './step-kind.type';
 
-/** Шаг применения: одна транзакция drizzle на миграции шага или одна миграция вне транзакции. */
+/** An apply step: one drizzle transaction for the step's migrations, or one migration outside a transaction. */
 export interface MigrationStep {
   readonly kind: StepKind;
   readonly migrations: readonly PendingMigration[];
