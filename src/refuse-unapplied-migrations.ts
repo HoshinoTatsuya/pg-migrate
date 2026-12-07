@@ -8,7 +8,7 @@ import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
 
 /**
- * The refusal on migrations drizzle would not apply in order, for the folder's line: skipped forever on
+ * The refusal on migrations drizzle would not apply in order, for the folder's line: skipped on every deploy on
  * 0.45 (`refuseSkippedInJournal`), applied out of order on 1.x (`refuseOutOfOrder`, which also returns what
  * 1.x considers applied). Before any change.
  */

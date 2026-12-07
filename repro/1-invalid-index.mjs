@@ -107,7 +107,7 @@ try {
   const command = message.match(/REINDEX INDEX CONCURRENTLY "public"\."users_email_key"/)?.[0];
   r.line(`AFTER (pg-migrate runMigrations): next deploy -> ${deploy.ok ? 'applied' : 'refused'}`);
   if (!deploy.ok) {
-    r.line(`  "${message.split('. ')[0]}."`);
+    r.line(`  "${message.split('. ')[0]}. …"`);
     r.line(`  fix command in the message: ${command ?? '(none)'}`);
   }
   const { rows } = await client.query(

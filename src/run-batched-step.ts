@@ -53,8 +53,10 @@ export async function runBatchedStep(
         if (migration.directives.maxBatches !== undefined && run >= migration.directives.maxBatches) {
           throw new Error(
             `the statement still changed ${affected} row(s) on run ${run} of max=${migration.directives.maxBatches} ` +
-              `(${rows} rows in ${batches} batches so far, kept): if the application keeps writing rows it selects, ` +
-              'the backfill never ends — make new rows get the value first (a DEFAULT or the application), then deploy again',
+              `(${rows} rows in ${batches} batches so far, kept). The last, empty run counts too, so max=${migration.directives.maxBatches} ` +
+              `covers at most ${(migration.directives.maxBatches - 1) * batchSize} rows with batch=${batchSize}: if the table has more ` +
+              'rows to do, raise max and deploy again; if the application keeps writing rows the statement selects, the ' +
+              'backfill never ends — make new rows get the value first (a DEFAULT or the application), then deploy again',
           );
         }
         if (pauseMs > 0) {

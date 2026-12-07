@@ -23,7 +23,7 @@ const passed = (): Error => new Error('a refusal was expected, but the call pass
  * drizzle-orm 1.x only (jest.drizzle-1.config.js): drizzle applies every migration whose name is not in
  * the table, so a migration from a branch merged after a newer one is applied out of order, silently.
  * pg-migrate refuses it by default and applies it with `allowOutOfOrder`. The 0.45 counterparts (skipped
- * forever) are in skipped.journal.db.spec.ts.
+ * on every 0.45 deploy) are in skipped.journal.db.spec.ts.
  */
 describeDb('drizzle-orm 1.x: a migration drizzle would apply out of order [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);

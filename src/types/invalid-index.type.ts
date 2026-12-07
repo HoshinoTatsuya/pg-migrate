@@ -4,6 +4,11 @@ export interface InvalidIndex {
   readonly index: string;
   readonly table: string;
   /**
+   * A unique index (`indisunique`). Only a unique one is an `ON CONFLICT` arbiter, so only its INVALID state
+   * makes an upsert answer 42P10; an INVALID non-unique index is one no query uses.
+   */
+  readonly unique: boolean;
+  /**
    * The index of a partitioned table (`CREATE INDEX … ON ONLY`, relkind `I`). It stays INVALID until every
    * partition has an index attached to it (`ALTER INDEX … ATTACH PARTITION`); REINDEX does not change that.
    */

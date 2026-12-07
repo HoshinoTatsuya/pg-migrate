@@ -16,6 +16,7 @@ import { refuseOpenTransaction } from './refuse-open-transaction';
 import { refuseUnappliedMigrations } from './refuse-unapplied-migrations';
 import { resolveMigrateSettings } from './resolve-migrate-settings';
 import { retryPauseMs } from './retry-pause-ms';
+import { schemasCreatedIn } from './schemas-created-in';
 import type { MigrateOptions } from './types/migrate-options.type';
 import type { MigrationReport } from './types/migration-report.type';
 import { upgradeJournalTable } from './upgrade-journal-table';
@@ -66,6 +67,8 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
     );
   }
   const folder = readMigrationsFolder(options.migrationsFolder);
+  // The schemas the folder creates are the application's too: checked for INVALID indexes without listing them.
+  const invalidIndexSchemas = [...new Set([...settings.invalidIndexSchemas, ...schemasCreatedIn(folder)])];
   const allowOutOfOrder = options.allowOutOfOrder === true;
   options.signal?.throwIfAborted();
   let lost: Error | undefined;
@@ -95,7 +98,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
         }
       };
       const refuseInvalid = async (): Promise<void> => {
-        for (const schema of settings.invalidIndexSchemas) {
+        for (const schema of invalidIndexSchemas) {
           await refuseInvalidIndexes(client, announceOnce, schema, settings.ignoreInvalidIndexes);
         }
       };
@@ -135,7 +138,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
             log: options.log,
             lockTimeoutMs: settings.lockTimeoutMs,
             noTransactionLockTimeoutMs: settings.noTransactionLockTimeoutMs,
-            invalidIndexSchemas: settings.invalidIndexSchemas,
+            invalidIndexSchemas,
             ignoreInvalidIndexes: settings.ignoreInvalidIndexes,
             cleanupInvalidIndexes: options.cleanupInvalidIndexes === true,
             transactionPerMigration: options.transactionPerMigration === true,
@@ -174,7 +177,17 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
         }
       }
       // And after: the same schemas as before. The migration is recorded as applied: the index must be intact.
-      await refuseInvalid();
+      // The refusal says so: its usual text ("rebuild before the deploy") reads as if nothing had been applied.
+      try {
+        await refuseInvalid();
+      } catch (error) {
+        throw new Error(
+          `the migrations of this run are applied and recorded, and after them the INVALID-index check found: ` +
+            `${error instanceof Error ? error.message : String(error)} (an index build by another session that failed ` +
+            'while this run went on leaves such an index; nothing of this run needs to be repeated)',
+          { cause: error },
+        );
+      }
       await options.afterMigrate?.(client);
       options.log('migrations applied');
       report = {

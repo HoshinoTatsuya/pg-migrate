@@ -26,7 +26,7 @@ const passed = (): Error => new Error('a refusal was expected, but the call pass
 /**
  * drizzle-orm 0.45 only (a drizzle-kit 0.x folder; the run of jest.config.js): drizzle applies a
  * migration only if its `when` is newer than the last journal entry, so a migration from a branch merged
- * after a newer one is skipped silently and forever, and steps that slice the journal must keep the
+ * after a newer one is skipped silently on every 0.45 deploy, and steps that slice the journal must keep the
  * timestamps ordered. The drizzle-orm 1.x counterparts (applied out of order instead) are in
  * out-of-order.folders.db.spec.ts.
  */
@@ -129,7 +129,11 @@ describeDb('drizzle-orm 0.45: migrations drizzle would skip [needs PG_TEST_URL]'
       (error: unknown) => error as Error,
     );
     expect(failure.message).toContain('0001_b');
-    expect(failure.message).toContain('drizzle would skip');
+    expect(failure.message).toContain('drizzle-orm 0.45 would skip them silently on every deploy');
+    // Not "forever": the first deploy after an upgrade to 1.x applies such a migration, out of order.
+    expect(failure.message).toContain(
+      'the first deploy after an upgrade to drizzle-orm 1.x would apply them out of order',
+    );
     // Twin: the same file with an edited text is a log line, not a refusal.
     state.folder = writeMigrations([{ ...FIRST, statements: ['CREATE TABLE a (x integer, y text)'] }]);
     await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });

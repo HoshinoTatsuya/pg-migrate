@@ -119,7 +119,7 @@ export interface MigrateOptions {
    * drizzle-orm 1.x only: apply pending migrations that are older than the last applied one (a branch
    * merged after a newer one), in folder order, with a log line. drizzle 1.x applies them silently;
    * pg-migrate refuses by default, naming them. No effect on 0.45, where drizzle would skip such a
-   * migration forever and pg-migrate always refuses.
+   * migration on every 0.45 deploy and pg-migrate always refuses.
    */
   readonly allowOutOfOrder?: boolean;
 }

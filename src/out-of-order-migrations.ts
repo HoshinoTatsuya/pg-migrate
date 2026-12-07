@@ -4,7 +4,7 @@ import type { MigrationsFolder } from './types/migrations-folder.type';
 /**
  * Folder migrations that drizzle-orm 1.x would apply out of order: not applied, yet older (earlier in
  * the folder order) than the last applied one. drizzle 1.x applies by name, so it applies them now,
- * without a word; drizzle 0.45 would have skipped them forever.
+ * without a word; drizzle 0.45 would have skipped them on every deploy.
  */
 export function outOfOrderMigrations(
   folder: MigrationsFolder,

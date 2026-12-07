@@ -5,6 +5,49 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.11.0] - 2026-12-08
+
+### Changed
+
+- A step outside a transaction is recorded only if every `CREATE INDEX … IF NOT EXISTS` that Postgres skipped
+  (NOTICE 42P07, the name was taken) found a valid index of the same table with the definition the statement
+  describes. `IF NOT EXISTS` compares names only: a valid non-unique index with the name of a unique one, an index on
+  another column or with another predicate, or a relation that is not an index at all was recorded as the index the
+  migration builds, and an INVALID one outside the checked schemas was not seen. The definitions are compared as
+  `pg_get_indexdef` prints them; the statement's own is built on an empty temporary copy of the table
+  (`CREATE TEMP TABLE … (LIKE …)`) in a transaction that is rolled back, so the check needs the `TEMP` privilege. A
+  skip that cannot be compared (a statement that cannot be built that way, or one the check cannot read, such as a
+  comment inside `CREATE … INDEX … ON table`) is refused, not passed. An index built by hand with the same definition
+  passes, as before.
+- The INVALID-index check also covers every schema the folder's migrations create (`CREATE SCHEMA`, what
+  drizzle-kit writes for a `pgSchema`) or rename to, on top of `schema`, `migrationsSchema` and
+  `invalidIndexSchemas`. A deploy may now refuse on an INVALID index there that it did not see before.
+- The refusal on an INVALID index explains 42P10 and the duplicates for a unique index only; for a non-unique one it
+  says that no query uses the index. It ends with what the refusal costs: every deploy stops there until the index
+  is rebuilt or listed in `ignoreInvalidIndexes`.
+- An INVALID index found only by the check after the run is refused with a message that says the migrations of the
+  run are applied and recorded (the usual "rebuild before the deploy" read as if nothing had been applied).
+- The refusal on a migration drizzle-orm 0.45 would skip no longer says "forever": it says drizzle-orm 0.45 would
+  skip it on every deploy, and the first deploy after an upgrade to drizzle-orm 1.x would apply it out of order.
+- A batched step that hits `max=N` says how many rows that cap covers: the last, empty run counts too, so
+  `max=N` covers at most (N − 1) × batch rows.
+- `InvalidIndex` has a new field, `unique`.
+
+### Documentation
+
+- README: the `IF NOT EXISTS` check, the schemas the INVALID-index check covers and what a refusal costs (every
+  deploy, hotfixes included); the `max=N` boundary; the application can keep any driver, only the deploy step needs
+  `pg` and a direct connection (Neon without `-pooler`, Supabase's session mode on port 5432); strong_migrations and
+  safe-pg-migrations as prior art; the package's age and versioning in the limits.
+
+### Reproductions
+
+- `repro/5-drizzle-kit-migrate.mjs` runs scenarios 2 and 4 through `drizzle-kit migrate` (0.31.11 with
+  drizzle-orm 0.45.4, 1.0.0-rc.6 with drizzle-orm 1.0.0-rc.6): the same outcomes as `migrate()`.
+- PostgreSQL 17.11 pinned by tag and digest in `repro/compose.yml`; `repro/` and `repro/drizzle-1/` install from
+  their own `package-lock.json` (`npm ci`), so the transitive dependencies are pinned too.
+- Quoted refusal messages are marked as cut (`…`) where the script prints only their first part.
+
 ## [0.10.0] - 2026-12-07
 
 ### Changed

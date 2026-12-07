@@ -1,10 +1,10 @@
 {
   "name": "pg-migrate-repro-drizzle-1",
   "private": true,
-  "description": "The same as ../package.json with drizzle-orm 1.0 (rc): pg-migrate picks the drizzle-orm line it finds, so the 1.x side needs an install of its own.",
+  "description": "The same as ../package.json with drizzle-orm and drizzle-kit 1.0 (rc): pg-migrate picks the drizzle-orm line it finds, so the 1.x side needs an install of its own.",
   "type": "module",
   "dependencies": {
-    "@hoshinotatsuya/pg-migrate": "file:../.pack/pg-migrate.tgz",
+    "drizzle-kit": "1.0.0-rc.6",
     "drizzle-orm": "1.0.0-rc.6",
     "pg": "8.18.0"
   }

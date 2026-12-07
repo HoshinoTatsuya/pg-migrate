@@ -11,10 +11,9 @@ import { quoteIdent } from './quote-ident';
  * Refuses the deploy on an INVALID index of the schema, BEFORE any change.
  *
  * An INVALID index is the trace of a failed `CREATE INDEX CONCURRENTLY` or `REINDEX
- * CONCURRENTLY`. Postgres does not choose it as the `ON CONFLICT` arbiter: an insert with
- * a conflict target on it answers 42P10 on EVERY call, while the application
- * starts as if nothing happened (that is what happened in production while there was no
- * check).
+ * CONCURRENTLY`. A unique one is never the `ON CONFLICT` arbiter: an insert with a conflict target on it
+ * answers 42P10 on EVERY call, while the application starts as if nothing happened. A non-unique one is an
+ * index no query uses: the plans that need it silently run without it. The message says which applies.
  *
  * Three INVALID states are not a failed build, and refusing on them stopped legitimate deploys:
  *  - an index another session is building right now (a `CREATE INDEX CONCURRENTLY` in progress is
@@ -57,19 +56,30 @@ export async function refuseInvalidIndexes(
   }
   const plain = broken.filter((row) => !row.partitioned);
   const partitioned = broken.filter((row) => row.partitioned);
+  const unique = broken.filter((row) => row.unique).map((row) => row.index);
+  const nonUnique = broken.filter((row) => !row.unique).map((row) => row.index);
   const hidden = await hiddenIndexBuilds(client);
   throw new Error(
     `INVALID indexes in schema ${schema}: ${broken.map((row) => `${row.index} (table ${row.table})`).join(', ')}. ` +
-      'Postgres does not choose an INVALID index as the ON CONFLICT arbiter: an insert with a conflict target on it answers ' +
-      '42P10 on every call. ' +
+      (unique.length > 0
+        ? `Postgres does not choose an INVALID index as the ON CONFLICT arbiter: an insert with a conflict target on ${unique.join(', ')} ` +
+          'answers 42P10 on every call, and depending on where the build failed, duplicates may still be accepted. '
+        : '') +
+      (nonUnique.length > 0
+        ? `No query uses an INVALID index: plans that need ${nonUnique.join(', ')} run without it, and once such an index is ` +
+          'ready, every write still maintains it. '
+        : '') +
       (plain.length > 0
         ? 'Rebuild before the deploy, each with a separate statement outside a transaction: ' +
           // With the schema and quoting: the command is copied into psql as is, and
           // search_path there may not contain the service schema.
           plain.map((row) => `REINDEX INDEX CONCURRENTLY ${qualified(row.index)}`).join('; ') +
-          '. A unique index will not rebuild while the table has duplicates of its key: ' +
-          // The planner looks for duplicates through the live index and does not see them: search without indexes.
-          'find them first with SET enable_indexscan = off. '
+          '. ' +
+          (plain.some((row) => row.unique)
+            ? 'A unique index will not rebuild while the table has duplicates of its key: ' +
+              // The planner looks for duplicates through the live index and does not see them: search without indexes.
+              'find them first with SET enable_indexscan = off. '
+            : '')
         : '') +
       partitioned
         .map(
@@ -87,6 +97,7 @@ export async function refuseInvalidIndexes(
         ? `Sessions ${hidden.join(', ')} are building indexes this role cannot see (pg_stat_progress_create_index needs ` +
           'pg_read_all_stats): if a listed index is theirs, wait for the build to finish. '
         : '') +
-      'An index another session is building right now is not refused.',
+      'Every deploy stops here until each listed index is rebuilt, or listed in ignoreInvalidIndexes (schema.index) ' +
+      'if it has to stay as it is for now. An index another session is building right now is not refused.',
   );
 }

@@ -310,6 +310,8 @@ describeDb('INVALID indexes that are not a failed build [needs PG_TEST_URL]', ()
     expect((failure as Error).message).toContain(
       'the statement still changed 10 row(s) on run 3 of max=3 (30 rows in 3 batches so far, kept)',
     );
+    // The boundary: the last, empty run counts, so max=3 covers 20 rows of batch=10, not 30.
+    expect((failure as Error).message).toContain('max=3 covers at most 20 rows with batch=10');
     expect((failure as Error).cause).toBeInstanceOf(MigrationStepError);
     expect(
       (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM rows WHERE note = 'x'")).rows[0]?.n,

@@ -36,7 +36,8 @@ const hasPhone = async (client) =>
       "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'phone'",
     )
   ).rows[0].n === 1;
-const firstSentence = (error) => `${String(error.message).split(': drizzle')[0].split('. ')[0]}.`;
+/** The message up to the colon before its explanation, marked as cut: the rest says why and what to do. */
+const firstSentence = (error) => `${String(error.message).split(': drizzle')[0].split('. ')[0]}: …`;
 
 const r = report('4. A migration merged after a newer one');
 

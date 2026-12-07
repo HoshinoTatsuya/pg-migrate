@@ -54,8 +54,8 @@ or source (read 2026-12-07; drizzle-kit 0.31.11):
 
 | Tool | What it is | Where it does more than pg-migrate | With a drizzle-kit folder |
 |---|---|---|---|
-| [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | drizzle's CLI: reads the folder and the migrations table, applies what's new | no extra dependency; since 0.31.11, `drizzle-kit check` warns about journal timestamps that can cause a skip (a warning: the exit code does not change), and it exits 1 when two snapshots point to the same parent; drizzle-kit 1.0's `check` and `generate` refuse branch migrations whose changes do not commute ("Conflicting migrations detected", `generate --fix-conflicts`) | the same migrator as `migrate()` (with the `pg` driver, drizzle-kit 0.31.11 imports it from `drizzle-orm/node-postgres/migrator`), so the rows of the first table apply to it too; read from its source, the CLI was not run |
-| [squawk](https://squawkhq.com/docs/) | a linter for migration SQL, usually run on pull requests | dozens of rules checked before anything runs, such as `require-concurrent-index-creation`, `adding-not-nullable-field` and [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) | complements it: lint drizzle-kit's `.sql` files with squawk in CI, run them with pg-migrate on deploy. Two rules need a decision: `require-lock-timeout` flags every file without its own `SET lock_timeout` (with pg-migrate the runner sets it, so turn the rule off), and [`prefer-robust-stmts`](https://squawkhq.com/docs/prefer-robust-stmts) asks for `IF NOT EXISTS`, which is safe for a `CONCURRENTLY` build only because pg-migrate checks for INVALID indexes before it records the step |
+| [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | drizzle's CLI: reads the folder and the migrations table, applies what's new | no extra dependency; since 0.31.11, `drizzle-kit check` warns about journal timestamps that can cause a skip (a warning: the exit code does not change), and it exits 1 when two snapshots point to the same parent; drizzle-kit 1.0's `check` and `generate` refuse branch migrations whose changes do not commute ("Conflicting migrations detected", `generate --fix-conflicts`) | the same migrator as `migrate()` (with the `pg` driver, drizzle-kit 0.31.11 imports it from `drizzle-orm/node-postgres/migrator`), so the rows of the first table apply to it too; `repro/5-drizzle-kit-migrate.mjs` runs two of them through `drizzle-kit migrate` 0.31.11 and 1.0.0-rc.6 (two runs at once, a migration merged late) with the same outcomes |
+| [squawk](https://squawkhq.com/docs/) | a linter for migration SQL, usually run on pull requests | dozens of rules checked before anything runs, such as `require-concurrent-index-creation`, `adding-not-nullable-field` and [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) | complements it: lint drizzle-kit's `.sql` files with squawk in CI, run them with pg-migrate on deploy. Two rules need a decision: `require-lock-timeout` flags every file without its own `SET lock_timeout` (with pg-migrate the runner sets it, so turn the rule off), and [`prefer-robust-stmts`](https://squawkhq.com/docs/prefer-robust-stmts) asks for `IF NOT EXISTS`, which is safe for a `CONCURRENTLY` build only because pg-migrate checks, before it records the step, that an index Postgres skipped by name is valid and has the statement's definition |
 | [pgroll](https://github.com/xataio/pgroll) | zero-downtime, reversible migrations: views serve the old and the new schema at the same time, with `start`, `complete` and `rollback` | real zero-downtime column changes and instant rollback, which pg-migrate's expand/contract phases leave to you; `lock_timeout` by default (500 ms, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); batched backfills | keeps drizzle-kit as the generator, per pgroll's [ORM guide](https://github.com/xataio/pgroll/blob/main/docs/guides/orms.mdx): each generated `.sql` file is translated with [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx), and pgroll applies its own files, not the folder |
 | [Atlas](https://atlasgo.io/versioned/apply) | schema-as-code and versioned migrations; the drizzle documentation lists it as [option 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, then Atlas) | `migrate apply` takes an advisory lock (a second run waits up to `--lock-timeout`, 10 s by default, then fails); `-- atlas:txmode none` per file for `CONCURRENTLY`; refuses a file older than the last applied one by default (`--exec-order linear`); `atlas migrate lint` | replaces the folder: Atlas plans from the schema drizzle-kit exports and applies its own migration directory |
 | [reshape](https://github.com/fabianlindfors/reshape) | the same model as pgroll: views and triggers keep the old and the new schema usable during a rollout, with `migration start`, `complete` and `abort`; migrations in TOML or JSON | zero-downtime schema changes, as with pgroll | replaces the folder with its own migration files |
@@ -66,7 +66,11 @@ A migration lock alone is not new: [Flyway](https://github.com/flyway/flyway/blo
 [Prisma Migrate](https://www.prisma.io/docs/orm/prisma-migrate/workflows/development-and-production) and
 [node-pg-migrate](https://salsita.github.io/node-pg-migrate/cli) take an advisory lock, and
 [Liquibase](https://docs.liquibase.com/secure/user-guide-5-1/what-is-the-database-changelog-lock-table) a lock table.
-They run their own migration formats, not drizzle-kit's folder and migrations table.
+They run their own migration formats, not drizzle-kit's folder and migrations table. The other safety checks are not new
+either: in Rails, [strong_migrations](https://github.com/ankane/strong_migrations) sets `lock_timeout`, retries on
+it (`lock_timeout_retries`) and can drop an invalid index before a migration runs again (`remove_invalid_indexes`),
+and [safe-pg-migrations](https://github.com/doctolib/safe-pg-migrations) sets `lock_timeout` and retries a statement
+that hit it up to five times. pg-migrate brings these ideas to a drizzle-kit folder.
 
 If you are starting from scratch and need zero-downtime column changes, pgroll or reshape is the stronger choice; if
 you are ready to let another tool own the migrations, Atlas covers the lock, per-file transactions and linting. If
@@ -77,7 +81,8 @@ review.
 Postgres with one command (`sh repro/run.sh`): an INVALID index after a failed `CREATE INDEX CONCURRENTLY` and its
 `IF NOT EXISTS` retry, two migrators at once, the lock queue behind a long transaction, and a migration merged after a
 newer one (including the upgrade of such a database to drizzle-orm 1.x), each with drizzle-orm's `migrate()` (0.45.4
-and 1.0.0-rc.6) and then with pg-migrate.
+and 1.0.0-rc.6) and then with pg-migrate; a fifth script runs two of them through `drizzle-kit migrate` (0.31.11 and
+1.0.0-rc.6).
 
 ## What it does
 
@@ -120,6 +125,7 @@ a pod killed mid-run. This package runs the same migrations (same folder, same m
 | two migrators at once | a session advisory lock; the second waits with a ceiling (`lockWaitMs`) and logs who holds the lock every 30 s |
 | a migration waits forever behind a long transaction and blocks every query queued behind it | `lock_timeout` (5 s; 10 min for steps outside a transaction) set after the lock is taken; optional retry on 55P03 |
 | an INVALID index left by a failed `CREATE INDEX CONCURRENTLY` | refusal before any change, with the exact `REINDEX`/`DROP` command (`ATTACH PARTITION` for a partitioned index created `ON ONLY`); an index another session is building right now is not refused |
+| `CREATE INDEX … IF NOT EXISTS` skips any relation with that name: an INVALID index, a valid one with another definition | a step outside a transaction is recorded only if the index Postgres skipped to is valid and has the statement's definition, in whatever schema |
 | drizzle 0.45 silently skips a migration whose timestamp is older than the last applied one; drizzle 1.x silently applies it out of order | refusal with the names of such migrations (on 1.x, `allowOutOfOrder` applies them with a log line) |
 | `CREATE INDEX CONCURRENTLY` cannot run in a transaction (drizzle runs everything in one) | `-- pg-migrate:no-transaction` header: statement by statement in autocommit, recorded in the migrations table as drizzle would |
 | a backfill `UPDATE` locks the whole table | `-- pg-migrate:batched`: repeated in chunks until zero rows, with an optional cap on the runs (`max=N`) |
@@ -150,7 +156,7 @@ pnpm add -D drizzle-kit @types/pg
 | folder | `meta/_journal.json` + `NNNN_name.sql` (+ `meta/NNNN_snapshot.json`) | one folder per migration: `<14-digit UTC timestamp>_<name>/migration.sql` + `snapshot.json` |
 | migrations table | `id, hash, created_at` | `id, hash, created_at, name, applied_at`; a 0.45 table is upgraded in place on the first run (below) |
 | which migrations are pending | newer than the last applied `created_at` | every one whose name is not in the table |
-| a migration older than the last applied one | refused: drizzle would skip it forever | refused by default: drizzle would apply it out of order; `allowOutOfOrder: true` applies it with a log line |
+| a migration older than the last applied one | refused: drizzle 0.45 would skip it on every deploy (and the first deploy after an upgrade to 1.x would apply it out of order) | refused by default: drizzle would apply it out of order; `allowOutOfOrder: true` applies it with a log line |
 | steps over timestamps that do not increase in folder order | refused (drizzle would skip inside a step) | allowed (a step is applied by name) |
 | `planMigrations(...).outOfOrder` | always empty | the pending migrations older than the last applied one |
 | `detectSchemaDrift` | the snapshot of the last applied migration | the schema rebuilt from the base snapshot and the diffs of the applied migrations (below) |
@@ -230,17 +236,24 @@ is undefined: do not point the migrator at one. RDS Proxy pins a client to its s
 `pg_try_advisory_lock` or `set_config` ([pinning conditions](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy-pinning.html)),
 so the migrator works through it, without multiplexing for that connection.
 
+The application itself can keep any driver (postgres.js, `neon-http`, …): only the deploy step needs `pg` and a
+direct connection string. On Neon that is the connection string without `-pooler` in the host name (the pooled one
+is PgBouncer in transaction mode); on Supabase, the direct connection or the shared pooler's session mode (port 5432,
+not the transaction mode on 6543).
+
 Before switching an existing project from a migrator without these checks, look for INVALID indexes once — the
-first deploy will refuse on them. Two INVALID states are not a failed build: an index another session is building
-right now (`being_built`; not refused) and the index of a partitioned table created `ON ONLY` (`partitioned`; valid
-once every partition has an index attached, `ALTER INDEX … ATTACH PARTITION`; refused with those commands unless
-listed in `ignoreInvalidIndexes`):
+first deploy will refuse on them. Three INVALID states are not a failed build: an index another session is building
+right now (`being_built`; not refused; another role's build shows only with `pg_read_all_stats`), the index of a
+partitioned table created `ON ONLY` (`partitioned`; valid once every partition has an index attached,
+`ALTER INDEX … ATTACH PARTITION`; refused with those commands unless listed in `ignoreInvalidIndexes`), and the
+leftover of a failed `REINDEX CONCURRENTLY` (`reindex_leftover`; a log line with its `DROP`):
 
 ```sql
 SELECT i.indexrelid::regclass AS index, c.relkind = 'I' AS partitioned,
        EXISTS (SELECT 1 FROM pg_stat_progress_create_index p
                 WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                  AND p.index_relid = i.indexrelid) AS being_built
+                  AND p.index_relid = i.indexrelid) AS being_built,
+       c.relname ~ '_cc(new|old)[0-9]*$' AS reindex_leftover
   FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
  WHERE NOT i.indisvalid;
 ```
@@ -273,8 +286,8 @@ defaults in `MIGRATE_DEFAULTS`):
 | `lockPollMs` | 2 000 | lock poll interval (`> 0`, ≤ 2³¹−1) |
 | `lockKeyHash` | `'hashtext'` | `LOCK_KEY_HASH.hashtext` (32 bits) or `.int8` (first 64 bits of md5). Switching changes the lock: switch when no old migrator runs |
 | `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | the drizzle migrations table. The default one is shared by every application of the database that did not set its own — drizzle 0.45 applies only migrations newer than its last row, and drizzle 1.x refuses to upgrade it while it has rows of another application: give each application its own |
-| `schema` | `public` | schema checked for INVALID indexes (does **not** move the journal) |
-| `invalidIndexSchemas` | — | more schemas to check for INVALID indexes |
+| `schema` | `public` | schema checked for INVALID indexes (does **not** move the journal). Also checked: `migrationsSchema` and every schema the folder's migrations create (`CREATE SCHEMA`) or rename to |
+| `invalidIndexSchemas` | — | more schemas to check for INVALID indexes (a schema the application uses but no migration of the folder creates) |
 | `ignoreInvalidIndexes` | — | INVALID indexes that do not refuse the deploy, as `schema.index` (unquoted): a partitioned index created `ON ONLY` while its partitions are being attached, or one being fixed by hand. Each gets a log line on every run; do not list an index a migration of the folder builds |
 | `beforeMigrate`, `afterMigrate` | — | `(client) => Promise<void>` under the lock, before/after migrations (baseline adoption, catalog checks). A hook that leaves an open or aborted transaction is a refusal |
 | `signal` | — | aborts waiting for the lock and prevents migrations from starting; a running drizzle migration is not interrupted (closing the connection makes the server roll it back) |
@@ -345,6 +358,14 @@ records the migration in the drizzle migrations table with the row drizzle would
 leaves the finished statements in place without a journal row, and the next deploy runs the file again. An index
 left INVALID is refused before the next run and is never recorded as applied.
 
+`IF NOT EXISTS` compares names only. When Postgres skips `CREATE INDEX … IF NOT EXISTS` because the name exists
+(NOTICE 42P07), the step is recorded only if that relation is a valid index of the same table with the definition
+the statement describes, wherever it lives; otherwise the step is refused and not recorded. An index built by hand
+before the deploy with the same definition passes. The definitions are compared as `pg_get_indexdef` prints them:
+the statement's own is built on an empty temporary copy of the table (`CREATE TEMP TABLE … (LIKE …)`) in a
+transaction that is rolled back, so the role needs the `TEMP` privilege, and a statement that cannot be built that
+way, or read (a comment inside `CREATE … INDEX … ON table`), is refused rather than passed.
+
 ```sql
 -- pg-migrate:no-transaction
 CREATE INDEX CONCURRENTLY IF NOT EXISTS items_status_todo_idx ON items (id) WHERE status IS NULL
@@ -364,7 +385,9 @@ still to do (the partial index above, built by an earlier migration), each run w
 and the backfill gets slower with every batch. Second, "until zero rows" never ends if the application keeps
 writing rows the statement selects (new rows with the column still NULL): give new rows the value first (a DEFAULT,
 or the application), and set `max=N` to cap the runs of each statement, the final empty one included. A statement that
-still changes rows on its N-th run fails the step, with the finished batches kept. `statementTimeoutMs` caps each run.
+still changes rows on its N-th run fails the step, with the finished batches kept. Because the empty run counts,
+`max=N` covers at most (N − 1) × batch rows: `batch=5000 max=1000` is enough for 4,995,000 rows, not 5,000,000.
+`statementTimeoutMs` caps each run.
 
 ```sql
 -- pg-migrate:phase=contract
@@ -505,11 +528,12 @@ Guaranteed:
 
 - at most one migrator per `lockKey` runs migrations at a time, on a direct connection or through a session-mode
   pooler (behind a transaction-mode pooler the outcome is undefined, see [Quick start](#quick-start));
-- nothing is changed when the database has INVALID indexes (other than one being built right now or listed in
+- nothing is changed when the checked schemas have INVALID indexes (other than one being built right now or listed in
   `ignoreInvalidIndexes`), a migration would be skipped (0.45) or applied out of
   order (1.x, without `allowOutOfOrder`), the folder does not match the installed drizzle-orm, or the headers are
   invalid;
-- a migration is recorded as applied only after its statements succeeded and no INVALID index was left behind;
+- a migration is recorded as applied only after its statements succeeded and no INVALID index was left behind, and a
+  `CREATE INDEX … IF NOT EXISTS` that Postgres skipped found a valid index of the statement's definition;
 - the lock and session settings are released on every exit path; the original failure is what you get.
 
 Limits:
@@ -518,6 +542,10 @@ Limits:
   its transaction port); RDS Proxy pins the session and works;
 - `lock_timeout` limits the wait for each lock, not how long a lock is held once taken, and applies to each lock
   acquisition separately; `statementTimeoutMs` and `transactionPerMigration` are for that;
+- the INVALID-index check before the run covers `schema`, `migrationsSchema`, the schemas the folder creates and
+  `invalidIndexSchemas`, not the whole database. Any INVALID index there stops every deploy, hotfixes included,
+  until it is rebuilt or listed in `ignoreInvalidIndexes`: one left by someone else's failed build in a shared schema
+  too. The refusal explains 42P10 for a unique index and lost plans for a non-unique one;
 - the INVALID-index check reads index builds from `pg_stat_progress_create_index`: a role without
   `pg_read_all_stats` does not see another role's build, so such an index is refused (the refusal names the
   sessions it could not see);
@@ -526,13 +554,16 @@ Limits:
 - drift detection compares DEFAULT presence (not expressions) and constraints by name; on drizzle-kit 1.x folders
   it reads snapshot version 10 (drizzle-kit 1.0) only;
 - drizzle-orm 1.x support is tested against 1.0.0-rc.6, a release candidate;
+- the package is young: public since November 2026, pre-1.0 (a minor release may break the API, see the
+  changelog), one maintainer. Pin the version;
 - `hashtext` keys are 32-bit: on a database shared by many applications prefer `lockKeyHash: 'int8'`.
 
 ## Failure behavior
 
 Fails closed, before changing anything whenever possible: an unknown header directive, a non-digit parameter, an
 empty lock key, invalid timing options, an INVALID index (except one being built right now or listed in
-`ignoreInvalidIndexes`), a skipped or out-of-order migration, a folder layout that
+`ignoreInvalidIndexes`), a `CREATE INDEX … IF NOT EXISTS` skipped over a relation that is not the valid index it
+describes, a skipped or out-of-order migration, a folder layout that
 does not match the installed drizzle-orm (or both layouts, or neither), a migrations table row that matches no
 folder migration, a lock held by another session, a hook that left a transaction — each is a refusal with the
 reason, not a warning. Lock

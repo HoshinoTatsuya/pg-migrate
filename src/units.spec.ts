@@ -184,6 +184,7 @@ describe('retry pause and migrator failure', () => {
           schema: 's',
           index: 'i"x',
           table: 't',
+          unique: false,
           partitioned: false,
           unattachedPartitions: [],
           builtByPid: null,

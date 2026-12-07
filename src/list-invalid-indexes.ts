@@ -20,7 +20,7 @@ export async function listInvalidIndexes(
 ): Promise<InvalidIndex[]> {
   const { rows } = await client.query<InvalidIndex>(
     `SELECT n.nspname AS schema, c.relname AS index, t.relname AS table,
-            c.relkind = 'I' AS partitioned,
+            c.relkind = 'I' AS partitioned, i.indisunique AS "unique",
             CASE WHEN c.relkind = 'I' THEN ARRAY(
               SELECT p.relname::text
                 FROM pg_inherits pt

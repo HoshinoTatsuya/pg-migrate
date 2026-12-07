@@ -2,7 +2,9 @@
 # Data lives in tmpfs: nothing is left on disk.
 services:
   postgres:
-    image: postgres:17-alpine
+    # Pinned: 17.11 by tag and by digest, so that a rerun next month runs the server the article measured.
+    # The stand runs as this superuser; the role without pg_read_all_stats is covered by the test suite only.
+    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
     environment:
       POSTGRES_USER: repro
       POSTGRES_PASSWORD: repro
