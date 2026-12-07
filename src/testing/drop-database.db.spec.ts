@@ -49,7 +49,8 @@ describeDb('dropDatabase [needs PG_TEST_URL]', () => {
     // The FATAL message reaches the client later than the DROP response.
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(terminated).toEqual([]);
-  });
+    // 20 CREATE/DROP DATABASE cycles with 20 connections each: on a busy CI runner this outgrew jest's 5 s default.
+  }, 60_000);
 
   it('a connection nobody closed does not hold the database: FORCE once the wait expires', async () => {
     const name = `drop_leak_${process.pid}`;
