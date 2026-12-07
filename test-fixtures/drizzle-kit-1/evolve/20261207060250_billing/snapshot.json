@@ -1,0 +1,253 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "17fca238-e097-4fdc-ae2b-87cd83d670e2",
+  "prevIds": [
+    "1fc7a00c-73ca-4f0c-9987-f452448345bd"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_schema",
+      "statementTarget": [
+        "schema",
+        "billing"
+      ],
+      "writes": [
+        "s|sch|billing",
+        "n|sch|billing",
+        "e|sch|billing"
+      ]
+    },
+    {
+      "statementType": "create_enum",
+      "statementTarget": [
+        "enum",
+        "billing",
+        "currency"
+      ],
+      "writes": [
+        "s|enum|billing.currency",
+        "n|enum|billing.currency",
+        "e|enum|billing.currency",
+        "n|type|billing.currency"
+      ],
+      "reads": [
+        "n|sch|billing"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "billing",
+        "invoices"
+      ],
+      "writes": [
+        "s|tbl|billing.invoices",
+        "n|tbl|billing.invoices",
+        "e|tbl|billing.invoices",
+        "n|rel|billing.invoices",
+        "n|type|billing.invoices",
+        "n|rel|billing.invoices_pkey"
+      ],
+      "reads": [
+        "n|sch|billing",
+        "n|enum|billing.currency"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "billing",
+        "invoices",
+        "invoices_user_idx"
+      ],
+      "writes": [
+        "s|idx|billing.invoices_user_idx",
+        "n|idx|billing.invoices_user_idx",
+        "e|idx|billing.invoices_user_idx",
+        "n|rel|billing.invoices_user_idx"
+      ],
+      "reads": [
+        "n|tbl|billing.invoices",
+        "n|sch|billing",
+        "n|col|billing.invoices.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "billing",
+        "invoices"
+      ],
+      "writes": [
+        "s|fk|billing.invoices.invoices_user_id_users_id_fkey",
+        "n|fk|billing.invoices.invoices_user_id_users_id_fkey",
+        "e|fk|billing.invoices.invoices_user_id_users_id_fkey",
+        "n|con|billing.invoices.invoices_user_id_users_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|billing.invoices",
+        "n|sch|billing",
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|billing.invoices.user_id",
+        "n|col|public.users.id",
+        "e|uniqueness|public.users.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "name": "billing",
+        "entityType": "schemas"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "name": "invoices",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "name": "currency",
+        "values": [
+          "usd",
+          "eur"
+        ],
+        "entityType": "enums"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "id",
+        "type": "serial",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "user_id",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "amount",
+        "type": "numeric(12,2)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "currency",
+        "type": "currency",
+        "typeSchema": "billing",
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'usd'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "invoices_user_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "invoices_user_id_users_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "user_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "users",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "NO ACTION",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "billing",
+        "table": "invoices",
+        "name": "invoices_pkey",
+        "columns": [
+          "id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}

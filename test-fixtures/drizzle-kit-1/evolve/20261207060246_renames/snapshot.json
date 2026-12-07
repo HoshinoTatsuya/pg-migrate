@@ -1,0 +1,67 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "799ec48e-48ea-48fb-8b8e-ff1fde06da86",
+  "prevIds": [
+    "85d5abe9-c5f6-4891-a9a5-7bfc42d0a797"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "posts"
+      ],
+      "writes": [
+        "s|tbl|public.posts",
+        "n|tbl|public.posts",
+        "n|rel|public.posts",
+        "n|type|public.posts",
+        "s|tbl|public.articles",
+        "n|tbl|public.articles",
+        "n|rel|public.articles",
+        "n|type|public.articles"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "users",
+        "name"
+      ],
+      "writes": [
+        "s|col|public.users.name",
+        "n|col|public.users.name",
+        "s|col|public.users.full_name",
+        "n|col|public.users.full_name"
+      ],
+      "reads": [
+        "n|tbl|public.users",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "tables\u0000[\"public\",\"posts\"]",
+      "set": {
+        "name": "articles"
+      }
+    },
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"users\",\"name\"]",
+      "set": {
+        "name": "full_name"
+      }
+    }
+  ]
+}

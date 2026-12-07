@@ -55,6 +55,11 @@ steps.
 | [graphile-migrate](https://github.com/graphile/migrate) | a plain-SQL migration tool with its own folder (`current.sql`, `commit`) | fast local iteration (`watch` re-runs the current migration), hash-checked committed migrations | a different workflow: it replaces drizzle-kit's migrations rather than runs them |
 | a few lines around `migrate()` (`pg_advisory_lock`, `SET lock_timeout`) | your own deploy script | no dependency; enough while no migration needs `CONCURRENTLY` and branches are merged in order | drizzle still runs every pending migration in one transaction, and nothing in those lines checks INVALID indexes or the order of merged migrations |
 
+**Reproduce it yourself.** [`repro/`](repro/README.md) runs four of the rows above against a throwaway
+Postgres with one command (`sh repro/run.sh`): an INVALID index after a failed `CREATE INDEX CONCURRENTLY`, two
+migrators at once, the lock queue behind a long transaction, and a migration merged after a newer one, each with
+drizzle-orm's `migrate()` (0.45.4, and 1.0.0-rc.6 where it differs) and then with pg-migrate.
+
 ## What it does
 
 - Applies a drizzle-kit 0.x or 1.x folder with drizzle's own migrator, hashes and migrations table, so a database
@@ -67,7 +72,8 @@ steps.
   header line in the migration file ([Migration file headers](#migration-file-headers)).
 - Expand/contract phases for rollouts where old and new code run side by side
   ([Migration file headers](#migration-file-headers)).
-- A read-only plan with the lock each statement takes, and a schema drift check against drizzle-kit 0.x snapshots
+- A read-only plan with the lock each statement takes, and a schema drift check against drizzle-kit snapshots
+  (0.x and 1.x)
   ([`planMigrations`](#planmigrationsclient-options-and-formatmigrationplanplan),
   [`detectSchemaDrift`](#detectschemadriftclient--migrationsfolder-schema-ignoretables-migrationsschema-migrationstable-)).
 - The same migrations over a schema per tenant
@@ -127,7 +133,7 @@ pnpm add -D drizzle-kit @types/pg
 | a migration older than the last applied one | refused: drizzle would skip it forever | refused by default: drizzle would apply it out of order; `allowOutOfOrder: true` applies it with a log line |
 | steps over timestamps that do not increase in folder order | refused (drizzle would skip inside a step) | allowed (a step is applied by name) |
 | `planMigrations(...).outOfOrder` | always empty | the pending migrations older than the last applied one |
-| `detectSchemaDrift` | supported | refused for now (below) |
+| `detectSchemaDrift` | the snapshot of the last applied migration | the schema rebuilt from the base snapshot and the diffs of the applied migrations (below) |
 | tested | the whole suite (`jest.config.js`) | the whole suite again (`jest.drizzle-1.config.js`), plus a real drizzle-kit 1.0.0-rc.6 folder against drizzle's own `migrate()` in both directions |
 
 **A 0.45 migrations table under drizzle-orm 1.x** is upgraded in place, as drizzle-orm 1.x itself does: the `name`
@@ -142,10 +148,17 @@ table), and, after the upgrade, a row without a name whose hash is a migration n
 rolled-back 0.45 version; drizzle 1.x would apply that migration a second time). The refusal prints the `UPDATE`
 that records the name.
 
-**`detectSchemaDrift` is drizzle-kit 0.x only for now.** drizzle-kit 1.x writes a full snapshot only for the first
-migration; every later `snapshot.json` is a list of changes against its parent (with renames that cascade and
-several parents after a merge), so the schema of a migration exists only as drizzle-kit's reconstruction of the
-whole chain. On a 1.x folder the check refuses before any query instead of comparing against a partial schema.
+**`detectSchemaDrift` on a drizzle-kit 1.x folder** rebuilds the schema itself. drizzle-kit 1.x writes a full
+snapshot only for the first migration; every later `snapshot.json` is a list of changes against its parent
+(creates, drops, alters and renames that move the entities referring to the renamed one, several parents after a
+merge). pg-migrate replays them in drizzle-kit's order, for the migrations **applied** in the database, without
+drizzle-kit installed: renamed tables, columns, enums and schemas carry their columns, indexes and constraints, and
+two branches applied before their merge migration both count. The replay is checked entity by entity against
+drizzle-kit 1.0.0-rc.6's own reconstruction of a real folder (renames of every kind, drops, a merge, a custom
+migration). Anything it cannot replay is a refusal, never a partial schema: a snapshot version other than 10
+(older folders: `drizzle-kit up`), an entity type drizzle-kit 1.0 does not have, a missing parent, a migration
+applied while its parent is not. A migration folder without `snapshot.json` (written by hand) is not part of the
+history, as for drizzle-kit itself, so what it changed is reported as drift.
 
 **drizzle-orm 1.x is a release candidate** (`latest` on npm is still 0.45). The 1.x support is tested against
 1.0.0-rc.6; the internals it relies on (`migrate` of `drizzle-orm/pg-core`, the migrations table shape) may still
@@ -326,11 +339,12 @@ as its upgrade would name it), takes no lock.
 ### `detectSchemaDrift(client, { migrationsFolder, schema?, ignoreTables?, migrationsSchema?, migrationsTable? })`
 
 Compares the live database with the drizzle-kit snapshot (`meta/<idx>_snapshot.json`) of the last **applied**
-migration of the folder: missing/extra tables, columns, indexes and constraints; column type (after normalising
+migration of the folder (on a 1.x folder: the schema rebuilt from the snapshots of the applied migrations,
+[how](#requirements)): missing/extra tables, columns, indexes and constraints; column type (after normalising
 synonyms), NOT NULL, presence of a DEFAULT, index uniqueness, INVALID indexes. Returns `SchemaDrift[]`
-(`{ kind, object, expected?, actual? }`). Limits: a DEFAULT is compared by presence, not expression; constraints by
-name (the primary key by columns), not by definition; the journal table is ignored. drizzle-kit 0.x folders only
-for now: on a 1.x folder a refusal ([why](#requirements)).
+(`{ kind, object, expected?, actual? }`). Limits: a DEFAULT is compared by presence, not expression (a generated
+column counts as having one, as the catalog shows it); constraints by name (the primary key by columns), not by
+definition; the journal table is ignored.
 
 <!-- example: examples/plan-and-drift.ts -->
 ```ts
@@ -439,8 +453,8 @@ Limits:
 - the runner needs one session: no transaction-mode poolers (PgBouncer, Supavisor, RDS Proxy multiplexing);
 - a running drizzle migration is not cancelled by `signal` — close the connection to make the server roll it back;
 - non-transactional and batched steps are not atomic: write them repeatable;
-- drift detection compares DEFAULT presence (not expressions) and constraints by name, and supports drizzle-kit 0.x
-  folders only for now;
+- drift detection compares DEFAULT presence (not expressions) and constraints by name; on drizzle-kit 1.x folders
+  it reads snapshot version 10 (drizzle-kit 1.0) only;
 - drizzle-orm 1.x support is tested against 1.0.0-rc.6, a release candidate;
 - `hashtext` keys are 32-bit: on a database shared by many applications prefer `lockKeyHash: 'int8'`.
 
@@ -461,6 +475,8 @@ pnpm test        # starts postgres:17 in docker, runs the suite in groups: again
 pnpm typecheck   # sources against both drizzle lines, and examples/
 pnpm lint
 pnpm build
+pnpm test:consumers  # the packed package in throwaway CommonJS/ESM projects with drizzle-orm 0.45 and 1.0
+sh repro/run.sh      # the deploy failures, before and after (repro/README.md)
 ```
 
 `pnpm test` needs Docker (`scripts/with-postgres.sh`; with `PG_TEST_URL` set to a superuser URL no Docker is
@@ -471,7 +487,10 @@ from the `test-deps/drizzle-1` workspace package, folders in the drizzle-kit 1.x
 `*.journal.*.spec.ts` (0.45) and `*.folders.*.spec.ts` (1.x). Every test uses its own database with synthetic
 drizzle-kit-format migrations, and the 1.x run also uses a real drizzle-kit 1.0.0-rc.6 folder
 (`test-fixtures/drizzle-kit-1`); the journal, non-transactional steps, the lock and cleanup are also checked under a
-database owner role without superuser rights.
+database owner role without superuser rights. The drift check's rebuild of drizzle-kit 1.x snapshots is compared,
+entity by entity, with drizzle-kit 1.0.0-rc.6's own rebuild of a generated folder
+(`test-fixtures/drizzle-kit-1/evolve`, written by `evolve.generate.mjs`). `test:consumers` installs the packed package
+into projects with different module settings and runs a real migration and drift check through its entry point.
 
 ## License
 

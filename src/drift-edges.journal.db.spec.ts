@@ -41,8 +41,8 @@ const writeSnapshot = (folder: string, index: number, tables: Record<string, unk
 };
 
 /**
- * drizzle-kit 0.x folders only (the run of jest.config.js): on a 1.x folder `detectSchemaDrift` refuses,
- * see drizzle-1.folders.db.spec.ts.
+ * drizzle-kit 0.x folders only (the run of jest.config.js); 1.x folders (a schema rebuilt from the base
+ * snapshot and the diffs) are drift.folders.db.spec.ts.
  *
  * Schema drift check on a real Postgres: drizzle-kit type spellings against
  * `format_type`, constraints, an INVALID index, a tenant schema, the snapshot of the

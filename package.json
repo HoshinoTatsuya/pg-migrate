@@ -1,6 +1,6 @@
 {
   "name": "@hoshinotatsuya/pg-migrate",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Safe drizzle-orm migrations for Postgres: advisory lock with a wait ceiling, lock_timeout, refusal on INVALID indexes and skipped migrations, CREATE INDEX CONCURRENTLY, batched backfills, expand/contract phases, plans and schema drift checks.",
   "keywords": [
     "postgres",
@@ -61,7 +61,8 @@
     "test": "pnpm run test:drizzle-0.45 && pnpm run test:drizzle-1",
     "test:drizzle-0.45": "scripts/with-postgres.sh jest-groups --out .jest-report.json -- node_modules/.bin/jest && jest-assert-no-skipped .jest-report.json",
     "test:drizzle-1": "scripts/with-postgres.sh jest-groups --out .jest-report.drizzle-1.json -- node_modules/.bin/jest --config jest.drizzle-1.config.js && jest-assert-no-skipped .jest-report.drizzle-1.json",
-    "prepublishOnly": "pnpm run typecheck && pnpm run test && pnpm run build"
+    "test:consumers": "scripts/with-postgres.sh scripts/consumer-matrix.sh",
+    "prepublishOnly": "pnpm run typecheck && pnpm run test && pnpm run test:consumers && pnpm run build"
   },
   "publishConfig": {
     "access": "public",

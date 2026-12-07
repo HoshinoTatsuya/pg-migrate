@@ -1,0 +1,115 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "1fc7a00c-73ca-4f0c-9987-f452448345bd",
+  "prevIds": [
+    "4d8514c1-c9a4-4e5f-8a90-027a790ee288"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "status"
+      ],
+      "writes": [
+        "s|enum|public.status",
+        "n|enum|public.status",
+        "n|type|public.status",
+        "s|enum|public.post_status",
+        "n|enum|public.post_status",
+        "n|type|public.post_status"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_enum",
+      "statementTarget": [
+        "enum",
+        "public",
+        "post_status"
+      ],
+      "writes": [
+        "s|enum|public.post_status"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "articles",
+        "title"
+      ],
+      "writes": [
+        "s|colprop|public.articles.title.type",
+        "s|colprop|public.articles.title.default"
+      ],
+      "reads": [
+        "n|tbl|public.articles",
+        "n|sch|public",
+        "n|col|public.articles.title"
+      ],
+      "sqlHash": "83687bf1e721dcbb"
+    },
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "users",
+        "full_name"
+      ],
+      "writes": [
+        "s|colprop|public.users.full_name.notNull"
+      ],
+      "reads": [
+        "n|tbl|public.users",
+        "n|sch|public",
+        "n|col|public.users.full_name"
+      ],
+      "sqlHash": "50bddeb339c3e4c3"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "enums\u0000[\"public\",\"status\"]",
+      "set": {
+        "name": "post_status"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "enums\u0000[\"public\",\"post_status\"]",
+      "set": {
+        "values": [
+          "draft",
+          "published",
+          "archived"
+        ]
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"articles\",\"title\"]",
+      "set": {
+        "type": "varchar(500)"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"users\",\"full_name\"]",
+      "set": {
+        "notNull": true
+      }
+    }
+  ]
+}

@@ -15,7 +15,7 @@ const TABLE = {
   tag: '0000_items',
   when: BASE,
   statements: [
-    "CREATE TABLE items (id serial PRIMARY KEY, name varchar(128) NOT NULL, status text DEFAULT 'new' NOT NULL, added_at timestamp (0) with time zone DEFAULT now() NOT NULL, note text)",
+    "CREATE TABLE items (id serial PRIMARY KEY, name varchar(128) NOT NULL, status text DEFAULT 'new' NOT NULL, added_at timestamp (0) with time zone DEFAULT now() NOT NULL, note text, name_length integer GENERATED ALWAYS AS (length(name)) STORED)",
     'CREATE INDEX items_name_idx ON items (name)',
   ],
 };
@@ -54,6 +54,14 @@ const SNAPSHOT = {
           default: 'now()',
         },
         note: { name: 'note', type: 'text', primaryKey: false, notNull: false },
+        // A generated column: the catalog keeps its expression where a DEFAULT would be (atthasdef).
+        name_length: {
+          name: 'name_length',
+          type: 'integer',
+          primaryKey: false,
+          notNull: false,
+          generated: { as: 'length(name)', type: 'stored' },
+        },
         extra: { name: 'extra', type: 'integer', primaryKey: false, notNull: false },
       },
       indexes: {
@@ -92,8 +100,8 @@ const SNAPSHOT = {
 };
 
 /**
- * drizzle-kit 0.x folders only (the run of jest.config.js): on a 1.x folder `detectSchemaDrift` refuses,
- * see drizzle-1.folders.db.spec.ts.
+ * drizzle-kit 0.x folders only (the run of jest.config.js); 1.x folders (a schema rebuilt from the base
+ * snapshot and the diffs) are drift.folders.db.spec.ts.
  */
 describeDb('schema drift [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);

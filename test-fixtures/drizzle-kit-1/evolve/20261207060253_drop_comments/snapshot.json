@@ -1,0 +1,85 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "62fd42dc-dc76-4363-96b2-28610f9d037a",
+  "prevIds": [
+    "9936a656-5366-4660-8092-1cf62e8160ca"
+  ],
+  "footprints": [
+    {
+      "statementType": "drop_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "comments"
+      ],
+      "writes": [
+        "s|tbl|public.comments",
+        "n|tbl|public.comments",
+        "e|tbl|public.comments",
+        "n|rel|public.comments",
+        "n|type|public.comments"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "rename_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "articles",
+        "author_id"
+      ],
+      "writes": [
+        "s|col|public.articles.author_id",
+        "n|col|public.articles.author_id",
+        "s|col|public.articles.writer_id",
+        "n|col|public.articles.writer_id"
+      ],
+      "reads": [
+        "n|tbl|public.articles",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "columns\u0000[\"public\",\"articles\",\"author_id\"]",
+      "set": {
+        "name": "writer_id"
+      }
+    },
+    {
+      "op": "drop",
+      "key": "tables\u0000[\"public\",\"comments\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"comments\",\"id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"comments\",\"post_id\"]"
+    },
+    {
+      "op": "drop",
+      "key": "columns\u0000[\"public\",\"comments\",\"body\"]"
+    },
+    {
+      "op": "drop",
+      "key": "fks\u0000[\"public\",\"comments\",\"comments_post_id_articles_id_fkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "pks\u0000[\"public\",\"comments\",\"comments_pkey\"]"
+    },
+    {
+      "op": "drop",
+      "key": "uniques\u0000[\"public\",\"comments\",\"comments_post_body_key\"]"
+    }
+  ]
+}

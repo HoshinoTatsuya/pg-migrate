@@ -1,0 +1,33 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "9936a656-5366-4660-8092-1cf62e8160ca",
+  "prevIds": [
+    "17fca238-e097-4fdc-ae2b-87cd83d670e2"
+  ],
+  "footprints": [
+    {
+      "statementType": "rename_schema",
+      "statementTarget": [
+        "schema",
+        "billing"
+      ],
+      "writes": [
+        "s|sch|billing",
+        "n|sch|billing",
+        "s|sch|accounting",
+        "n|sch|accounting"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "rename",
+      "key": "schemas\u0000[\"billing\"]",
+      "set": {
+        "name": "accounting"
+      }
+    }
+  ]
+}

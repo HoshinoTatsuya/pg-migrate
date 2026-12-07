@@ -4,12 +4,14 @@ import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { constraintDrift } from './constraint-drift';
 import { expectedConstraints } from './expected-constraints';
+import { kitV1ExpectedSnapshot } from './kit-v1-expected-snapshot';
 import { normalizeColumnType } from './normalize-column-type';
 import { postgresIdentifier } from './postgres-identifier';
 import { readMigrationsFolder } from './read-migrations-folder';
 import { readSnapshot } from './read-snapshot';
 import { snapshotEntry } from './snapshot-entry';
 import type { DriftOptions } from './types/drift-options.type';
+import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 import type { SchemaDrift } from './types/schema-drift.type';
 
 /**
@@ -25,12 +27,12 @@ import type { SchemaDrift } from './types/schema-drift.type';
  * Snapshot tables without a schema go to `options.schema` (default `public`): that is how
  * a tenant schema migrated by `runMigrationsForSchemas` is checked.
  *
- * drizzle-kit 0.x folders only, for now. drizzle-kit 1.x writes a full snapshot only for the first
- * migration; every later `snapshot.json` is a list of deltas against its parent (creates, drops, alters
- * and renames that cascade to dependent entities, with several parents after a merge), so the schema of
- * a migration exists only as drizzle-kit's own reconstruction of the whole chain. Comparing against
- * anything less would report drift that is not there or miss drift that is, so on a 1.x folder the check
- * refuses before any query, saying so.
+ * drizzle-kit 1.x folders: only the first migration's `snapshot.json` holds the whole schema, every later
+ * one holds its changes against its parents. The schema of the applied migrations is rebuilt from the base
+ * and the changes exactly as drizzle-kit 1.0 rebuilds it (renames move the columns, indexes and constraints
+ * that refer to the renamed table, column, enum or schema; merges of branches apply the other branch's
+ * changes), and anything that cannot be rebuilt (an unknown snapshot version or entity, a missing parent)
+ * is a refusal before any comparison, never a partial schema.
  *
  * Limits: DEFAULT is compared by presence, not by expression (`now()` in the snapshot and
  * `now()` / `CURRENT_TIMESTAMP` in the catalog are the same); the type after
@@ -41,20 +43,19 @@ import type { SchemaDrift } from './types/schema-drift.type';
  */
 export async function detectSchemaDrift(client: Client, options: DriftOptions): Promise<SchemaDrift[]> {
   const folder = readMigrationsFolder(options.migrationsFolder);
-  if (folder.line === DRIZZLE_LINE.v1) {
-    throw new Error(
-      `detectSchemaDrift: ${options.migrationsFolder} is a drizzle-kit 1.x folder, and the drift check supports only ` +
-        'drizzle-kit 0.x folders for now: a 1.x snapshot.json after the first migration holds only the changes against ' +
-        'its parent, not the schema, and comparing against a partial schema would report drift wrongly',
-    );
-  }
   const journalSchema = options.migrationsSchema ?? MIGRATE_DEFAULTS.JOURNAL_SCHEMA;
   const journalTable = options.migrationsTable ?? MIGRATE_DEFAULTS.JOURNAL_TABLE;
-  const migration = await snapshotEntry(client, folder, { schema: journalSchema, table: journalTable });
-  if (migration === undefined) {
-    return [];
+  const journal = { schema: journalSchema, table: journalTable };
+  let snapshot: DrizzleSnapshot;
+  if (folder.line === DRIZZLE_LINE.v1) {
+    snapshot = await kitV1ExpectedSnapshot(client, folder, journal);
+  } else {
+    const migration = await snapshotEntry(client, folder, journal);
+    if (migration === undefined) {
+      return [];
+    }
+    snapshot = readSnapshot(folder, migration);
   }
-  const snapshot = readSnapshot(folder, migration);
   const defaultSchema = options.schema ?? MIGRATE_DEFAULTS.SCHEMA;
   const ignored = new Set([...(options.ignoreTables ?? []), `${journalSchema}.${journalTable}`]);
   const expected = Object.values(snapshot.tables).map((table) => ({
@@ -150,7 +151,9 @@ export async function detectSchemaDrift(client: Client, options: DriftOptions): 
           actual: actual.not_null ? 'NOT NULL' : 'NULL',
         });
       }
-      const wantDefault = column.default !== undefined || /serial/i.test(column.type);
+      // A generated column keeps its expression where a DEFAULT would be (pg_attribute.atthasdef).
+      const wantDefault =
+        column.default !== undefined || column.generated !== undefined || /serial/i.test(column.type);
       if (wantDefault !== actual.has_default) {
         drift.push({
           kind: 'column-default',

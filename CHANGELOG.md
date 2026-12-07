@@ -5,6 +5,30 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.9.0] - 2026-12-07
+
+### Added
+
+- `detectSchemaDrift` on drizzle-kit 1.x folders (previously a refusal). drizzle-kit 1.x writes the whole schema
+  only into the first migration's `snapshot.json`; every later one is a list of changes against its parents. The
+  schema of the migrations applied in the database (by name, as drizzle-orm 1.x records them) is rebuilt from
+  the base snapshot and the deltas in drizzle-kit's order: renames of tables, columns, enums and schemas move the
+  columns, indexes and constraints that refer to them; a merge applies the other branch's changes; two branches
+  applied before their merge migration both count. drizzle-kit is not needed at run time. The rebuild is checked
+  entity by entity against drizzle-kit 1.0.0-rc.6's own reconstruction of a real folder
+  (`test-fixtures/drizzle-kit-1/evolve`), and the result against the database drizzle's own `migrate()` builds
+  from that folder, migration by migration.
+- Refusals where the schema cannot be rebuilt, before any comparison: a snapshot version other than `10`
+  (older ones: `drizzle-kit up`; newer ones are not supported yet), an entity type drizzle-kit 1.0 does not have,
+  a delta naming an entity that does not exist, a parent missing from the folder, no base snapshot or two, a
+  copied snapshot id, a migration applied while its parent is not.
+
+### Fixed
+
+- `detectSchemaDrift` reported a generated column (`GENERATED ALWAYS AS (…) STORED`) as `column-default`
+  drift on drizzle-kit 0.x folders: Postgres keeps the generation expression where a DEFAULT would be, so the
+  catalog shows the column as having one. A generated column now counts as having a DEFAULT on both lines.
+
 ## [0.8.0] - 2026-11-29
 
 ### Added

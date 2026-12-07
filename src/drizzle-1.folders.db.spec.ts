@@ -236,7 +236,7 @@ describeDb('drizzle-orm 1.x: folders, migrations table, agreement with drizzle [
     ).toBeNull();
   });
 
-  it('detectSchemaDrift on a drizzle-kit 1.x folder: a refusal saying why, not a comparison with a partial schema', async () => {
+  it('detectSchemaDrift on a drizzle-kit 1.x folder: the schema rebuilt from the base and the diffs, no drift', async () => {
     const client = await connect();
     await runMigrations(client, { lockKey: 'k', migrationsFolder: FIXTURE, log });
     const snapshot = JSON.parse(readFileSync(join(FIXTURE, BIO_IDX, 'snapshot.json'), 'utf8')) as {
@@ -244,8 +244,11 @@ describeDb('drizzle-orm 1.x: folders, migrations table, agreement with drizzle [
     };
     // Fixture control: the snapshot of a later migration really is a diff, not the schema.
     expect(snapshot.type).toBe('diff');
-    await expect(detectSchemaDrift(client, { migrationsFolder: FIXTURE })).rejects.toThrow(
-      /drizzle-kit 1\.x folder, and the drift check supports only drizzle-kit 0\.x folders/,
-    );
+    expect(await detectSchemaDrift(client, { migrationsFolder: FIXTURE })).toEqual([]);
+    // users_bio_idx exists only in the third snapshot's diff: a check against the base alone would miss it.
+    await client.query('DROP INDEX users_bio_idx');
+    expect(await detectSchemaDrift(client, { migrationsFolder: FIXTURE })).toEqual([
+      { kind: 'missing-index', object: 'public.users_bio_idx' },
+    ]);
   });
 });
