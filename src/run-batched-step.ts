@@ -15,6 +15,12 @@ import type { StepContext } from './types/step-context.type';
  * milliseconds, not for the whole backfill. A failure in the middle leaves the finished batches
  * finished, with no journal entry; the next run continues from where it stopped if
  * the statement selects only unprocessed rows (`WHERE … IS NULL LIMIT $1`).
+ *
+ * "Until zero rows" never ends if the application keeps writing rows the statement selects (new rows
+ * inserted with the column still NULL), and nothing in the loop can tell that from a large table. `max=N`
+ * caps the runs of each statement: a statement that still changed rows on its N-th run fails the step,
+ * with the finished batches kept. Without `max` there is no cap; the progress line every
+ * BATCH_REPORT_EVERY batches and `signal` are what show and stop a backfill that does not converge.
  */
 export async function runBatchedStep(
   client: Client,
@@ -32,7 +38,7 @@ export async function runBatchedStep(
       }
       // `$1` in a comment or a string is not a parameter: the server rejects an extra parameter (08P01).
       const parameters = /\$1(?!\d)/.test(sqlWithoutLiterals(statement)) ? [batchSize] : undefined;
-      for (;;) {
+      for (let run = 1; ; run += 1) {
         context.signal?.throwIfAborted();
         const result = await client.query(statement, parameters);
         batches += 1;
@@ -43,6 +49,13 @@ export async function runBatchedStep(
         }
         if (affected === 0) {
           break;
+        }
+        if (migration.directives.maxBatches !== undefined && run >= migration.directives.maxBatches) {
+          throw new Error(
+            `the statement still changed ${affected} row(s) on run ${run} of max=${migration.directives.maxBatches} ` +
+              `(${rows} rows in ${batches} batches so far, kept): if the application keeps writing rows it selects, ` +
+              'the backfill never ends — make new rows get the value first (a DEFAULT or the application), then deploy again',
+          );
         }
         if (pauseMs > 0) {
           await abortableDelay(pauseMs, context.signal);

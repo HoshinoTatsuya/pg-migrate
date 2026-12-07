@@ -3,6 +3,7 @@ import type { Client } from 'pg';
 import { LEFTOVER_INDEX_NAME } from './constants/leftover-index-name.constant';
 import { listInvalidIndexes } from './list-invalid-indexes';
 import { MigrationStepError } from './migration-step.error';
+import { qualifiedIndexName } from './qualified-index-name';
 import { quoteIdent } from './quote-ident';
 import { recordInJournal } from './record-in-journal';
 import { setLockTimeout } from './set-lock-timeout';
@@ -30,11 +31,13 @@ export async function runNoTransactionStep(
   migration: PendingMigration,
   context: StepContext,
 ): Promise<void> {
-  const key = (index: InvalidIndex): string => `${index.schema}.${index.index}`;
+  const key = qualifiedIndexName;
   const before = new Set((await listInvalidIndexes(client, context.invalidIndexSchemas)).map(key));
+  // New since the step started and not someone else's build in progress: that one is not left by this
+  // step, and cleanupInvalidIndexes must never drop it.
   const fresh = async (): Promise<InvalidIndex[]> =>
     (await listInvalidIndexes(client, context.invalidIndexSchemas)).filter(
-      (index) => !before.has(key(index)),
+      (index) => !before.has(key(index)) && index.builtByPid === null,
     );
   await setLockTimeout(client, context.noTransactionLockTimeoutMs);
   let failure: unknown;
@@ -77,8 +80,15 @@ export async function runNoTransactionStep(
     } else {
       // All INVALID indexes of the schemas, not only new ones: IF NOT EXISTS also skips
       // an unfinished index left over from a previous attempt or from someone else's operation.
+      // Not counted: a rebuild leftover, an index listed in ignoreInvalidIndexes, and one another session
+      // is building right now. That build holds SHARE UPDATE EXCLUSIVE on its table for its whole run, so
+      // a statement of this step on the same table (CREATE INDEX with or without CONCURRENTLY) waits for
+      // it to finish instead of skipping it by name.
       const left = (await listInvalidIndexes(client, context.invalidIndexSchemas)).filter(
-        (index) => !LEFTOVER_INDEX_NAME.test(index.index),
+        (index) =>
+          !LEFTOVER_INDEX_NAME.test(index.index) &&
+          index.builtByPid === null &&
+          !context.ignoreInvalidIndexes.includes(key(index)),
       );
       if (left.length > 0) {
         outcome = new MigrationStepError(

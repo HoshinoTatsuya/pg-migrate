@@ -6,8 +6,8 @@
 [English version](README.md) · [Changelog](CHANGELOG.md)
 
 Когда миграции drizzle-kit применяются на деплое, две реплики могут мигрировать одновременно, миграция может без
-предела ждать за чужой открытой транзакцией, а деплой рапортует об успехе поверх INVALID-индекса, который оставил
-упавший `CREATE INDEX CONCURRENTLY`; pg-migrate выполняет тот же каталог drizzle-kit под advisory-локом и
+предела ждать за чужой открытой транзакцией, а каждый следующий деплой рапортует об успехе поверх INVALID-индекса,
+который оставил упавший `CREATE INDEX CONCURRENTLY` (повтор с `IF NOT EXISTS` проходит, ничего не построив); pg-migrate выполняет тот же каталог drizzle-kit под advisory-локом и
 `lock_timeout` и отказывает на INVALID-индексе до любых изменений.
 
 ```sh
@@ -40,41 +40,52 @@ pg-migrate — исполнитель для готового каталога d
 
 | | `migrate()` drizzle, drizzle-orm 0.45 | `migrate()` drizzle, drizzle-orm 1.0 (rc) | pg-migrate |
 |---|---|---|---|
-| два мигратора разом | лока нет ([#874](https://github.com/drizzle-team/drizzle-orm/issues/874), открыт) | лока нет ([PR #6451](https://github.com/drizzle-team/drizzle-orm/pull/6451) закрыт без слияния) | сессионный advisory-лок, потолок ожидания, держатель в логе |
+| два мигратора разом | лока нет ([#874](https://github.com/drizzle-team/drizzle-orm/issues/874), открыт) | лока нет (в 1.0.0-rc.6 лока нет; [PR #6451](https://github.com/drizzle-team/drizzle-orm/pull/6451) закрылся без ревью, когда удалили его базовую ветку) | сессионный advisory-лок, потолок ожидания, держатель в логе |
 | таблицу держит длинная транзакция | `lock_timeout` не задаётся: ожидание длится столько, сколько позволяет настройка сервера | так же | `lock_timeout` задаётся после взятия advisory-лока |
-| миграция влита после более новой | пропускается молча и навсегда | применяется не по порядку, молча | отказ с именами; на 1.x `allowOutOfOrder` применяет её |
-| INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | не проверяется | не проверяется | отказ до любых изменений с командой исправления |
+| миграция влита после более новой | молча пропускается на каждом деплое 0.45, а первый деплой после перехода на 1.x применяет её не по порядку | применяется не по порядку, молча (`check` и `generate` в drizzle-kit 1.0 отказывают на ветках с конфликтующими изменениями; `migrate()` порядок не проверяет) | отказ с именами; на 1.x `allowOutOfOrder` применяет её |
+| INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | не проверяется | не проверяется | отказ до любых изменений с командой исправления; индекс, который прямо сейчас строит другая сессия, и индекс из `ignoreInvalidIndexes` отказа не вызывают |
 | `CREATE INDEX CONCURRENTLY` в миграции | падает: все ожидающие миграции идут одной транзакцией ([#860](https://github.com/drizzle-team/drizzle-orm/issues/860), открыт) | так же | заголовок `-- pg-migrate:no-transaction` |
-| что нужно | ничего, кроме drizzle-orm | ничего, кроме drizzle-orm | drizzle-orm и `pg` (только node-postgres), одна сессия, не пулер в transaction mode |
+| что нужно | ничего, кроме drizzle-orm | ничего, кроме drizzle-orm | drizzle-orm и `pg` (только node-postgres), одна сессия: прямое подключение или пулер в session mode |
 
 Другие инструменты для безопасных миграций Postgres решают соседние задачи. Каждая строка — по документации или
 исходникам самого инструмента (прочитано 2026-12-07; drizzle-kit 0.31.11):
 
 | Инструмент | Что это | Где он делает больше pg-migrate | С каталогом drizzle-kit |
 |---|---|---|---|
-| [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | CLI drizzle: читает каталог и таблицу миграций, применяет новое | никаких лишних зависимостей; с 0.31.11 `drizzle-kit check` предупреждает о метках времени в журнале, из-за которых миграцию пропустят (это предупреждение: код возврата не меняется) | тот же мигратор, что и `migrate()` (с драйвером `pg` drizzle-kit 0.31.11 импортирует его из `drizzle-orm/node-postgres/migrator`), так что строки первой таблицы относятся и к нему; вычитано из исходников, CLI не запускался |
-| [squawk](https://squawkhq.com/docs/) | линтер SQL миграций, обычно на пул-реквестах | десятки правил до того, как что-либо запустится: `require-concurrent-index-creation`, `adding-not-nullable-field`, [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) и другие | дополняет: squawk проверяет `.sql` от drizzle-kit в CI, pg-migrate применяет их при деплое |
-| [pgroll](https://github.com/xataio/pgroll) | миграции без простоя с откатом: представления отдают старую и новую схему одновременно, команды `start`, `complete`, `rollback` | настоящие изменения колонок без простоя и мгновенный откат, которые фазы expand/contract в pg-migrate оставляют вам; `lock_timeout` по умолчанию (500 мс, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); пакетный бэкфилл | заменяет каталог: [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx) переводит SQL в формат pgroll, а дальше источником правды становятся его собственные файлы |
+| [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | CLI drizzle: читает каталог и таблицу миграций, применяет новое | никаких лишних зависимостей; с 0.31.11 `drizzle-kit check` предупреждает о метках времени в журнале, из-за которых миграцию пропустят (это предупреждение: код возврата не меняется), а если два снимка ссылаются на одного родителя, выходит с кодом 1; в drizzle-kit 1.0 `check` и `generate` отказывают на миграциях веток, чьи изменения не коммутируют («Conflicting migrations detected», `generate --fix-conflicts`) | тот же мигратор, что и `migrate()` (с драйвером `pg` drizzle-kit 0.31.11 импортирует его из `drizzle-orm/node-postgres/migrator`), так что строки первой таблицы относятся и к нему; вычитано из исходников, CLI не запускался |
+| [squawk](https://squawkhq.com/docs/) | линтер SQL миграций, обычно на пул-реквестах | десятки правил до того, как что-либо запустится: `require-concurrent-index-creation`, `adding-not-nullable-field`, [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) и другие | дополняет: squawk проверяет `.sql` от drizzle-kit в CI, pg-migrate применяет их при деплое. Два правила требуют решения: `require-lock-timeout` ругается на каждый файл без своего `SET lock_timeout` (с pg-migrate его ставит исполнитель, правило стоит выключить), а [`prefer-robust-stmts`](https://squawkhq.com/docs/prefer-robust-stmts) советует `IF NOT EXISTS`, и для сборки `CONCURRENTLY` это безопасно только потому, что pg-migrate ищет INVALID-индексы, прежде чем записать шаг |
+| [pgroll](https://github.com/xataio/pgroll) | миграции без простоя с откатом: представления отдают старую и новую схему одновременно, команды `start`, `complete`, `rollback` | настоящие изменения колонок без простоя и мгновенный откат, которые фазы expand/contract в pg-migrate оставляют вам; `lock_timeout` по умолчанию (500 мс, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); пакетный бэкфилл | оставляет drizzle-kit генератором, по [гайду pgroll для ORM](https://github.com/xataio/pgroll/blob/main/docs/guides/orms.mdx): каждый сгенерированный `.sql` переводится [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx), и применяет pgroll свои файлы, а не каталог |
+| [Atlas](https://atlasgo.io/versioned/apply) | схема как код и версионированные миграции; документация drizzle называет его [вариантом 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, затем Atlas) | `migrate apply` берёт advisory-лок (второй прогон ждёт до `--lock-timeout`, по умолчанию 10 с, и падает); `-- atlas:txmode none` на файл для `CONCURRENTLY`; по умолчанию отказывает на файле старше последнего применённого (`--exec-order linear`); `atlas migrate lint` | заменяет каталог: Atlas планирует по схеме, которую выгружает drizzle-kit, и применяет свой каталог миграций |
 | [reshape](https://github.com/fabianlindfors/reshape) | та же модель, что у pgroll: представления и триггеры держат старую и новую схему рабочими во время выкатки, команды `migration start`, `complete` и `abort`; миграции в TOML или JSON | изменения схемы без простоя, как у pgroll | заменяет каталог своими файлами миграций |
 | [graphile-migrate](https://github.com/graphile/migrate) | SQL-миграции только вперёд, с `current.sql`, `watch` и `commit` | быстрая итерация локально; отказывает, если закоммиченную миграцию изменили (по хешу; pg-migrate в этом случае лишь пишет строку в лог); `--! no-transaction`; `migrate` идёт под `pg_try_advisory_lock`, и второй прогон сразу падает ([`src/pgReal.ts`](https://github.com/graphile/migrate/blob/main/src/pgReal.ts)) | заменяет миграции drizzle-kit, а не запускает их |
 | несколько строк вокруг `migrate()` | `pg_advisory_lock` и `SET lock_timeout` в своём скрипте деплоя | никаких зависимостей | хватает, пока ни одной миграции не нужен `CONCURRENTLY` и ветки вливаются по порядку; drizzle всё равно гонит все ожидающие миграции одной транзакцией, а INVALID-индексы и порядок влитых миграций эти строки не проверяют |
 
-Если вы начинаете с нуля и вам нужны изменения колонок без простоя, pgroll или reshape подойдут лучше. Если хотите
+Лок миграций сам по себе не новость: [Flyway](https://github.com/flyway/flyway/blob/main/flyway-database/flyway-database-postgresql/src/main/java/org/flywaydb/database/postgresql/PostgreSQLAdvisoryLockTemplate.java),
+[Prisma Migrate](https://www.prisma.io/docs/orm/prisma-migrate/workflows/development-and-production) и
+[node-pg-migrate](https://salsita.github.io/node-pg-migrate/cli) берут advisory-лок, а
+[Liquibase](https://docs.liquibase.com/secure/user-guide-5-1/what-is-the-database-changelog-lock-table) — таблицу-замок.
+Но они применяют миграции своего формата, а не каталог и таблицу миграций drizzle-kit.
+
+Если вы начинаете с нуля и вам нужны изменения колонок без простоя, pgroll или reshape подойдут лучше; если готовы
+отдать миграции другому инструменту, Atlas закрывает и лок, и транзакции по файлам, и линтинг. Если хотите
 оставить drizzle-kit источником миграций, pg-migrate вместе со squawk закрывают и деплой, и ревью.
 
 **Проверьте сами.** [`repro/`](repro/README.md) воспроизводит четыре строки первой таблицы на одноразовом Postgres
-одной командой (`sh repro/run.sh`): INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY`, два мигратора разом,
-очередь блокировок за длинной транзакцией и миграцию, влитую после более новой, — каждую сначала с `migrate()`
-drizzle-orm (0.45.4, и 1.0.0-rc.6 там, где поведение отличается), потом с pg-migrate. Описание в `repro/README.md`
+одной командой (`sh repro/run.sh`): INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` и его повтора с
+`IF NOT EXISTS`, два мигратора разом, очередь блокировок за длинной транзакцией и миграцию, влитую после более новой
+(в том числе переход такой базы на drizzle-orm 1.x), — каждую сначала с `migrate()` drizzle-orm (0.45.4 и
+1.0.0-rc.6), потом с pg-migrate. Описание в `repro/README.md`
 на английском.
 
 ## Что делает
 
 - Применяет каталог drizzle-kit 0.x или 1.x собственным мигратором drizzle, с его хэшами и таблицей миграций, так
   что база после drizzle и база после pg-migrate совпадают ([Требования](#требования)).
-- Берёт сессионный advisory-лок с потолком ожидания, затем задаёт `lock_timeout`; по выбору — повторы на 55P03
+- Берёт сессионный advisory-лок с потолком ожидания, проверяет, что его держит своя серверная сессия, затем задаёт
+  `lock_timeout`; по выбору — повторы на 55P03
   ([`runMigrations`](#runmigrationsclient-options--promisemigrationreport)).
-- Отказывает до любых изменений на INVALID-индексах и на миграциях, которые drizzle пропустил бы (0.45) или применил
+- Отказывает до любых изменений на INVALID-индексах (кроме того, что прямо сейчас строит другая сессия) и на
+  миграциях, которые drizzle пропустил бы (0.45) или применил
   не по порядку (1.x) ([Поведение при отказе](#поведение-при-отказе)).
 - Выполняет миграцию вне транзакции (`CREATE INDEX CONCURRENTLY`) или порциями (бэкфиллы) по строке заголовка в
   файле миграции ([Заголовки файлов миграций](#заголовки-файлов-миграций)).
@@ -105,11 +116,11 @@ drizzle-orm (0.45.4, и 1.0.0-rc.6 там, где поведение отлич�
 | Проблема | Что делает пакет |
 |---|---|
 | два мигратора разом | сессионный advisory-лок; второй ждёт с потолком (`lockWaitMs`) и раз в 30 с пишет, кто держит лок |
-| миграция бесконечно ждёт за длинной транзакцией и блокирует все запросы в очереди за ней | `lock_timeout` (5 с) ПОСЛЕ взятия лока; по выбору — повтор на 55P03 |
-| INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | отказ до любых изменений с точной командой `REINDEX`/`DROP` |
+| миграция бесконечно ждёт за длинной транзакцией и блокирует все запросы в очереди за ней | `lock_timeout` (5 с; 10 мин для шагов вне транзакции) после взятия лока; по выбору — повтор на 55P03 |
+| INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY` | отказ до любых изменений с точной командой `REINDEX`/`DROP` (`ATTACH PARTITION` для секционированного индекса, созданного `ON ONLY`); индекс, который прямо сейчас строит другая сессия, отказа не вызывает |
 | drizzle 0.45 молча пропускает миграцию с меткой старше последней применённой; drizzle 1.x молча применяет её не по порядку | отказ с именами таких миграций (на 1.x `allowOutOfOrder` применяет их со строкой в логе) |
 | `CREATE INDEX CONCURRENTLY` нельзя в транзакции (drizzle гонит всё одной) | заголовок `-- pg-migrate:no-transaction`: оператор за оператором в автокоммите, запись в таблицу миграций как у drizzle |
-| бэкфилл `UPDATE` блокирует таблицу целиком | `-- pg-migrate:batched`: порциями, пока не затронет ноль строк |
+| бэкфилл `UPDATE` блокирует таблицу целиком | `-- pg-migrate:batched`: порциями, пока не затронет ноль строк, с необязательным потолком числа прогонов (`max=N`) |
 | новому коду на время выкатки нужна старая схема | фазы expand/contract |
 | «Failed query: …» без причины | сообщение, `detail` и `hint` Postgres в тексте ошибки |
 | сессия мёртвого пода или разрыв сервером роняют или вешают деплой | `signal`, обработчик `'error'`, уборка, которая не прячет исходный отказ |
@@ -194,7 +205,7 @@ export async function migrate(
       lockKey: 'billing:schema-migrations', // one key per application sharing the database
       migrationsFolder,
       log,
-      lockTimeoutMs: 5_000, // set AFTER the lock: a waiting second migrator holds no table locks
+      lockTimeoutMs: 5_000, // set after the lock and the check that this session holds it
       ...(signal ? { signal } : {}),
     });
     log(`migrations applied: ${report.steps.length} step(s) in ${report.durationMs} ms`);
@@ -207,13 +218,28 @@ export async function migrate(
 
 Зовите это из шага деплоя, который идёт до старта новой версии (init-контейнер или job Kubernetes, release-фаза,
 шаг CI). Подключение — **напрямую к Postgres** или через пулер в **session mode**: advisory-лок и `lock_timeout`
-сессионные, а в transaction mode они оказались бы на разных серверных соединениях (пакет это распознаёт и
-отказывает).
+сессионные, а в transaction mode операторы одного прогона могут попасть на разные серверные соединения. Сразу после
+взятия лока пакет один раз проверяет, что лок держит его собственная серверная сессия, и иначе отказывает, называя
+сессию, на которой лок остался. Пулер в transaction mode эта проверка ловит, только если проба попала на другое
+серверное соединение; PgBouncer отдаёт соединения в порядке LIFO, поэтому одинокий мигратор часто получает то же
+самое, проверка проходит, а следующий оператор под нагрузкой уезжает на другое. За таким пулером результат не
+определён: не направляйте мигратор через него. RDS Proxy закрепляет клиента за серверным соединением, как только
+видит `pg_try_advisory_lock` или `set_config` ([условия закрепления](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-proxy-pinning.html)),
+так что мигратор через него работает, только без мультиплексирования для этого соединения.
 
-Перед переходом с мигратора без этих проверок один раз поищите INVALID-индексы — первый деплой на них откажет:
+Перед переходом с мигратора без этих проверок один раз поищите INVALID-индексы — первый деплой на них откажет. Два
+INVALID-состояния — не упавшая сборка: индекс, который прямо сейчас строит другая сессия (`being_built`; отказа не
+вызывает), и индекс секционированной таблицы, созданный `ON ONLY` (`partitioned`; становится валидным, когда у каждой
+секции есть присоединённый индекс, `ALTER INDEX … ATTACH PARTITION`; вызывает отказ с этими командами, если не
+указан в `ignoreInvalidIndexes`):
 
 ```sql
-SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
+SELECT i.indexrelid::regclass AS index, c.relkind = 'I' AS partitioned,
+       EXISTS (SELECT 1 FROM pg_stat_progress_create_index p
+                WHERE p.datid = (SELECT oid FROM pg_database WHERE datname = current_database())
+                  AND p.index_relid = i.indexrelid) AS being_built
+  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+ WHERE NOT i.indisvalid;
 ```
 
 ## API
@@ -221,7 +247,8 @@ SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
 ### `runMigrations(client, options)` → `Promise<MigrationReport>`
 
 Порядок внутри: каталог читается так, как его читает установленный drizzle-orm (раскладка другой линии — отказ до
-любого запроса) → advisory-лок (`pg_try_advisory_lock` в цикле, потолок `lockWaitMs`) → `lock_timeout` → отказ на
+любого запроса) → advisory-лок (`pg_try_advisory_lock` в цикле, потолок `lockWaitMs`) → проверка, что его держит
+эта сессия → `lock_timeout` → отказ на
 INVALID-индексах и на миграциях, которые drizzle пропустил бы (0.45) или применил не по порядку (1.x) → на 1.x
 обновление на месте таблицы миграций 0.45 → `beforeMigrate` → снова проверка порядка → миграции → проверка INVALID
 после применения →
@@ -238,20 +265,21 @@ INVALID-индексах и на миграциях, которые drizzle пр
 | `lockKey` | обязательна | ключ advisory-лока, например `'<приложение>:schema-migrations'`; свой у каждого приложения одной базы. Пустой или с пробелами по краям — отказ |
 | `migrationsFolder` | обязательна | каталог drizzle-kit: раскладка 0.x с drizzle-orm 0.45, раскладка 1.x с drizzle-orm 1.x ([Требования](#требования)) |
 | `log` | обязательна | `(line) => void` — ход, ожидания, предупреждения |
-| `lockTimeoutMs` | 5 000 | `lock_timeout` операторов миграций, ставится после лока |
+| `lockTimeoutMs` | 5 000 | `lock_timeout` операторов миграций, ставится после лока. Postgres применяет его к каждому взятию блокировки отдельно: оператор, который блокирует две таблицы, может держать очередь дважды |
 | `lockWaitMs` | 900 000 (15 мин) | потолок ожидания advisory-лока; дальше — отказ с держателем |
 | `lockPollMs` | 2 000 | интервал опроса лока (`> 0`, ≤ 2³¹−1) |
 | `lockKeyHash` | `'hashtext'` | `LOCK_KEY_HASH.hashtext` (32 бита) или `.int8` (первые 64 бита md5). Смена — смена лока: переключать, когда старых миграторов не осталось |
 | `migrationsSchema`, `migrationsTable` | `drizzle`, `__drizzle_migrations` | таблица миграций drizzle. Таблица по умолчанию общая у всех приложений базы, не задавших свою: drizzle 0.45 применяет только миграции новее её последней строки, а drizzle 1.x отказывается обновлять её, пока в ней строки другого приложения. Каждому приложению — своя |
 | `schema` | `public` | схема проверки INVALID-индексов (журнал она НЕ переносит) |
 | `invalidIndexSchemas` | — | ещё схемы для проверки INVALID-индексов |
+| `ignoreInvalidIndexes` | — | INVALID-индексы, которые не вызывают отказ, в виде `schema.index` (без кавычек): секционированный индекс, созданный `ON ONLY`, пока к нему присоединяют секции, или индекс, который чинят руками. Каждый получает строку в логе на каждом прогоне; не указывайте индекс, который строит миграция из каталога |
 | `beforeMigrate`, `afterMigrate` | — | `(client) => Promise<void>` под локом, до/после миграций (пометка базовой миграции, проверка каталога). Хук, оставивший открытую или прерванную транзакцию, — отказ |
 | `signal` | — | прерывает ожидание лока и не даёт начать миграции; идущую миграцию drizzle не прерывает (закройте соединение — сервер её откатит) |
 | `statementTimeoutMs`, `idleInTransactionTimeoutMs` | не ставятся | потолки сессии на прогон, сбрасываются после |
 | `lockTimeoutRetry` | выключен | `{ attempts, backoffMs }`: повтор шагов, отказавших по `lock_timeout` (55P03); пауза `backoffMs × 2^(попытка−1)` с разбросом |
 | `noTransactionLockTimeoutMs` | 600 000 (10 мин) | `lock_timeout` шагов вне транзакции (`CREATE INDEX CONCURRENTLY` ждёт каждого старого писателя и снимка) |
 | `cleanupInvalidIndexes` | `false` | убирать INVALID-индексы, созданные упавшим шагом вне транзакции, чтобы повтор построил их заново |
-| `transactionPerMigration` | `false` | своя транзакция на миграцию вместо одной на все ожидающие (`ACCESS EXCLUSIVE` ранней не держится весь бэкфилл поздней) |
+| `transactionPerMigration` | `false` | своя транзакция на миграцию вместо одной на все ожидающие. По умолчанию, как и в drizzle, все ожидающие миграции в транзакции идут одной транзакцией, и `ACCESS EXCLUSIVE`, взятый первой, держится до коммита последней; с `true` — до коммита своей миграции |
 | `phase` | — | `MIGRATION_PHASE.expand` / `.contract` (ниже) |
 | `slowMigrationMs` | 60 000 | шаг дольше — строка-предупреждение |
 | `allowOutOfOrder` | `false` | только drizzle-orm 1.x: применить ожидающие миграции старше последней применённой (ветка, влитая после более новой) в порядке каталога со строкой в логе, а не отказать. На 0.45 не действует: там такая миграция — всегда отказ |
@@ -315,13 +343,26 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS items_status_idx ON items (status)
 отвергается до следующего прогона и никогда не записывается применённым.
 
 ```sql
--- pg-migrate:batched batch=5000 pause=20
+-- pg-migrate:no-transaction
+CREATE INDEX CONCURRENTLY IF NOT EXISTS items_status_todo_idx ON items (id) WHERE status IS NULL
+```
+
+```sql
+-- pg-migrate:batched batch=5000 pause=20 max=1000
 UPDATE items SET status = 'new' WHERE id IN (SELECT id FROM items WHERE status IS NULL ORDER BY id LIMIT $1)
 ```
 
 Каждый оператор повторяется в автокоммите, пока не затронет ноль строк; `$1` — размер порции (по умолчанию 1 000,
 пауза 50 мс). Блокировки строк держатся одну порцию; отказ или отмена оставляют сделанные порции, следующий запуск
 продолжает с места, если оператор выбирает только необработанные строки. С `no-transaction` не сочетается.
+
+Двух вещей цикл не видит. Во-первых, оператор ищет следующую порцию на каждом прогоне: без индекса по ещё не
+обработанным строкам (частичный индекс выше, построенный более ранней миграцией) каждый прогон проходит мимо всех уже
+обработанных строк, и каждая следующая порция медленнее предыдущей. Во-вторых, «пока не ноль строк» не закончится
+никогда, если приложение продолжает писать строки, которые выбирает оператор (новые строки с той же колонкой в NULL):
+сначала дайте новым строкам значение (DEFAULT или приложение), а `max=N` ограничивает число прогонов каждого
+оператора, включая последний пустой. Оператор, который на N-м прогоне ещё меняет строки, роняет шаг, сделанные порции
+остаются. `statementTimeoutMs` ограничивает каждый прогон.
 
 ```sql
 -- pg-migrate:phase=contract
@@ -435,7 +476,7 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 ### Строительные блоки
 
-`refuseInvalidIndexes(client, log, schema?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
+`refuseInvalidIndexes(client, log, schema?, ignore?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
 { allowOutOfOrder? })` (пропуск на 0.45, нарушение порядка на 1.x),
 `migrationFailure(error, lockTimeoutMs?)` (читаемая ошибка: сообщение, detail, hint Postgres, упавшая миграция и вид
 шага, а на 55P03 — кто держит блокировку и безопасен ли повтор), `classifyStatementLock(statement)`.
@@ -459,9 +500,10 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 Гарантируется:
 
-- миграции по одному `lockKey` в каждый момент выполняет не больше одного мигратора и только пока лок держит эта
-  сессия;
-- ничего не меняется при INVALID-индексах, при миграции, которую drizzle пропустил бы (0.45) или применил не по
+- миграции по одному `lockKey` в каждый момент выполняет не больше одного мигратора — при прямом подключении или
+  через пулер в session mode (за пулером в transaction mode результат не определён, см. [Быстрый старт](#быстрый-старт));
+- ничего не меняется при INVALID-индексах (кроме того, что прямо сейчас строится, и указанных в
+  `ignoreInvalidIndexes`), при миграции, которую drizzle пропустил бы (0.45) или применил не по
   порядку (1.x, без `allowOutOfOrder`), при каталоге, не совпадающем с установленным drizzle-orm, или при неверных
   заголовках;
 - миграция записывается применённой только после успеха её операторов и без оставленного INVALID-индекса;
@@ -469,8 +511,12 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 Пределы:
 
-- мигратору нужна одна сессия: пулеры в transaction mode (PgBouncer, Supavisor, RDS Proxy с мультиплексированием) не
-  годятся;
+- мигратору нужна одна сессия: пулеры в transaction mode (PgBouncer или Odyssey в transaction mode, Supavisor на его
+  порту transaction mode) не годятся; RDS Proxy закрепляет сессию и работает;
+- `lock_timeout` ограничивает ожидание каждой блокировки, а не то, сколько взятая блокировка держится, и действует на
+  каждое взятие отдельно; для этого есть `statementTimeoutMs` и `transactionPerMigration`;
+- проверка INVALID-индексов узнаёт о сборках из `pg_stat_progress_create_index`: роль без `pg_read_all_stats` не
+  видит сборку чужой роли, и такой индекс вызывает отказ (в тексте отказа названы сессии, которых она не видит);
 - идущую миграцию drizzle `signal` не прерывает — закройте соединение, и сервер её откатит;
 - шаги вне транзакции и порционные не атомарны: пишите их повторяемыми;
 - сверка схемы сравнивает наличие DEFAULT (не выражение) и ограничения по именам; на каталогах drizzle-kit 1.x
@@ -481,7 +527,8 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 ## Поведение при отказе
 
 Закрыт по умолчанию и, где возможно, до любых изменений: незнакомая директива заголовка, нецифровой параметр, пустой
-ключ лока, неверные опции времени, INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога, не
+ключ лока, неверные опции времени, INVALID-индекс (кроме того, что прямо сейчас строится, и указанных в
+`ignoreInvalidIndexes`), пропущенная или неупорядоченная миграция, раскладка каталога, не
 совпадающая с установленным drizzle-orm (или обе раскладки, или ни одной), строка таблицы миграций, которой не
 соответствует ни одна миграция каталога, лок у чужой сессии, хук, оставивший транзакцию, — каждое это отказ с
 причиной, а не предупреждение. Незнакомый оператор классификация

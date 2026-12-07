@@ -15,6 +15,7 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
   let kind: MigrationDirectives['kind'] = STEP_KIND.transaction;
   let batchSize: number | undefined;
   let pauseMs: number | undefined;
+  let maxBatches: number | undefined;
   let phase: MigrationPhase | undefined;
   const fail = (line: string, why: string): never => {
     throw new Error(`migration ${tag}: "${line}" — ${why}`);
@@ -51,6 +52,8 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
         const number = /^\d+$/.test(text) ? Number(text) : Number.NaN;
         if (key === 'batch' && Number.isInteger(number) && number > 0) {
           batchSize = number;
+        } else if (key === 'max' && Number.isInteger(number) && number > 0) {
+          maxBatches = number;
         } else if (
           key === 'pause' &&
           Number.isInteger(number) &&
@@ -61,7 +64,7 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
         } else {
           fail(
             line,
-            `parameter "${param}": batch is an integer > 0, pause is an integer from 0 to ${TIMER_LIMIT.MAX_DELAY_MS} (ms; Node turns a larger ` +
+            `parameter "${param}": batch and max are integers > 0, pause is an integer from 0 to ${TIMER_LIMIT.MAX_DELAY_MS} (ms; Node turns a larger ` +
               'timer into 1 ms)',
           );
         }
@@ -79,12 +82,14 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
     fail(
       line,
       `unknown directive; known: ${MIGRATION_DIRECTIVE.noTransaction}, ` +
-        `${MIGRATION_DIRECTIVE.batched} [batch=N] [pause=ms], ${MIGRATION_DIRECTIVE.phase}=expand|contract`,
+        `${MIGRATION_DIRECTIVE.batched} [batch=N] [pause=ms] [max=N], ${MIGRATION_DIRECTIVE.phase}=expand|contract`,
     );
   }
   if (kind === STEP_KIND.batched) {
     batchSize ??= MIGRATE_DEFAULTS.BATCH_SIZE;
     pauseMs ??= MIGRATE_DEFAULTS.BATCH_PAUSE_MS;
   }
-  return { kind, batchSize, pauseMs, phase };
+  return maxBatches === undefined
+    ? { kind, batchSize, pauseMs, phase }
+    : { kind, batchSize, pauseMs, maxBatches, phase };
 }

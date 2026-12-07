@@ -11,7 +11,8 @@ export const MIGRATION_DIRECTIVE = {
   noTransaction: 'no-transaction',
   /**
    * In batches: each statement is repeated in autocommit until it touches zero
-   * rows; `$1` in the statement is the batch size. Parameters: `batch=1000 pause=50`.
+   * rows; `$1` in the statement is the batch size. Parameters: `batch=1000 pause=50 max=200`
+   * (`max`: at most that many runs of each statement, the final empty one included).
    */
   batched: 'batched',
   /** `phase=expand` or `phase=contract`. */

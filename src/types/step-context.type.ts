@@ -13,6 +13,8 @@ export interface StepContext {
   readonly noTransactionLockTimeoutMs: number;
   /** Schemas in which INVALID indexes are looked for. */
   readonly invalidIndexSchemas: readonly string[];
+  /** `schema.index` entries not refused when INVALID (`MigrateOptions.ignoreInvalidIndexes`). */
+  readonly ignoreInvalidIndexes: readonly string[];
   /** Remove INVALID indexes left by a failed step outside a transaction. */
   readonly cleanupInvalidIndexes: boolean;
   readonly signal: AbortSignal | undefined;

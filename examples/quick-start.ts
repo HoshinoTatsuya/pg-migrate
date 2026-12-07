@@ -17,7 +17,7 @@ export async function migrate(
       lockKey: 'billing:schema-migrations', // one key per application sharing the database
       migrationsFolder,
       log,
-      lockTimeoutMs: 5_000, // set AFTER the lock: a waiting second migrator holds no table locks
+      lockTimeoutMs: 5_000, // set after the lock and the check that this session holds it
       ...(signal ? { signal } : {}),
     });
     log(`migrations applied: ${report.steps.length} step(s) in ${report.durationMs} ms`);

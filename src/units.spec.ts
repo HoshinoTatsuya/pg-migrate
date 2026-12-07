@@ -39,6 +39,13 @@ describe('migration file header', () => {
     expect(
       readDirectives('a', '-- pg-migrate:batched batch=10 pause=0\n-- pg-migrate:phase=contract\nUPDATE x'),
     ).toEqual({ kind: STEP_KIND.batched, batchSize: 10, pauseMs: 0, phase: 'contract' });
+    expect(readDirectives('a', '-- pg-migrate:batched batch=10 max=4\nUPDATE x')).toEqual({
+      kind: STEP_KIND.batched,
+      batchSize: 10,
+      pauseMs: MIGRATE_DEFAULTS.BATCH_PAUSE_MS,
+      maxBatches: 4,
+      phase: undefined,
+    });
     // An ordinary comment ends the header: a directive after it is not read.
     expect(readDirectives('a', '-- comment\n-- pg-migrate:no-transaction\nX').kind).toBe(
       STEP_KIND.transaction,
@@ -50,6 +57,8 @@ describe('migration file header', () => {
     ['-- pg-migrate:batched batch=0', 'parameter "batch=0"'],
     ['-- pg-migrate:batched size=10', 'parameter "size=10"'],
     ['-- pg-migrate:batched pause=-1', 'parameter "pause=-1"'],
+    ['-- pg-migrate:batched max=0', 'parameter "max=0"'],
+    ['-- pg-migrate:batched max=', 'parameter "max="'],
     ['-- pg-migrate:phase=later', 'phase must be expand | contract'],
     ['-- pg-migrate:no-transaction now', 'unknown directive'],
   ])('%s is refused', (header, reason) => {
@@ -171,7 +180,14 @@ describe('retry pause and migrator failure', () => {
     expect(inside.message).toContain('rolled back entirely');
     const left = migrationFailure(
       new MigrationStepError(['0001_idx'], STEP_KIND.noTransaction, database, [
-        { schema: 's', index: 'i"x', table: 't' },
+        {
+          schema: 's',
+          index: 'i"x',
+          table: 't',
+          partitioned: false,
+          unattachedPartitions: [],
+          builtByPid: null,
+        },
       ]),
     );
     expect(left.message).toContain('INVALID indexes left: s.i"x (table t)');
@@ -209,6 +225,10 @@ describe('options check before the lock', () => {
     [{ lockPollMs: TIMER_LIMIT.MAX_DELAY_MS + 1 }, 'lockPollMs'],
     [{ phase: 'later' }, 'phase must be expand | contract'],
     [{ slowMigrationMs: 0 }, 'slowMigrationMs'],
+    [{ ignoreInvalidIndexes: ['ev_at_idx'] }, 'ignoreInvalidIndexes: "ev_at_idx" is not schema.index'],
+    [{ ignoreInvalidIndexes: ['public.'] }, 'ignoreInvalidIndexes: "public." is not schema.index'],
+    [{ ignoreInvalidIndexes: ['"public".ev_at_idx'] }, 'is not schema.index'],
+    [{ ignoreInvalidIndexes: [' public.ev_at_idx'] }, 'is not schema.index'],
   ])('%p is refused', (patch, reason) => {
     expect(() => resolveMigrateSettings({ ...base, ...(patch as object) })).toThrow(reason);
   });
@@ -223,6 +243,9 @@ describe('options check before the lock', () => {
       invalidIndexSchemas: ['app', 'side'],
     });
     expect(settings.invalidIndexSchemas).toEqual(['app', 'side']);
+    expect(
+      resolveMigrateSettings({ ...base, ignoreInvalidIndexes: ['app.ev_at_idx'] }).ignoreInvalidIndexes,
+    ).toEqual(['app.ev_at_idx']);
     expect(settings.attempts).toBe(1);
   });
 });

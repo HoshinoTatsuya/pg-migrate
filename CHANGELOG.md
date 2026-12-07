@@ -5,6 +5,63 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.10.0] - 2026-12-07
+
+### Changed
+
+- The INVALID-index check no longer refuses an index that another session is building right now. A
+  `CREATE INDEX CONCURRENTLY` (or `REINDEX CONCURRENTLY`) in progress is visible to every session with
+  `indisvalid = false` from its first phase on, so a deploy refused while someone built an index by hand, with a
+  `REINDEX` in the message. Such an index now gets a log line; if the build fails, the next run refuses it. It is also
+  not counted as left behind by a failed step outside a transaction, and `cleanupInvalidIndexes` never drops it.
+  Builds are read from `pg_stat_progress_create_index` of the current database; a role without `pg_read_all_stats`
+  does not see another role's build, so such an index is still refused, and the refusal names the sessions whose
+  builds the role cannot see.
+- The index of a partitioned table created `ON ONLY` is INVALID by design until every partition has an index attached
+  to it, and `REINDEX` does not change that. It is still refused (an upsert through the parent answers 42P10 as
+  well), but the message lists the partitions without an attached index and gives `ALTER INDEX … ATTACH PARTITION`
+  instead of `REINDEX`.
+- `InvalidIndex` has three new fields: `partitioned`, `unattachedPartitions` and `builtByPid`.
+- When the migration lock is held by another backend than this session's (a pooler in transaction mode), the refusal
+  names both backends and how to release the lock (`pg_terminate_backend` from a direct connection): through such a
+  pooler the unlock lands on some server connection too, and the lock would otherwise make the next deploy wait for
+  `lockWaitMs`.
+
+### Added
+
+- `ignoreInvalidIndexes` option: INVALID indexes, as `schema.index`, that do not refuse the deploy (a partitioned
+  index while its partitions are being attached, an index being fixed by hand); each gets a log line on every run.
+  Entries that are not exactly `schema.index` are refused when the options are checked. `refuseInvalidIndexes` takes
+  the same list as a fourth argument.
+- `max=N` parameter of the `-- pg-migrate:batched` header: at most N runs of each statement, the final empty one
+  included. "Until zero rows" never ends if the application keeps writing rows the statement selects; a statement
+  that still changes rows on its N-th run now fails the step, with the finished batches kept. Without `max` there is
+  no cap, as before.
+
+### Documentation
+
+- README: the pooler section says what the lock check can and cannot detect (one probe right after the lock; a
+  transaction-mode pooler can pass it by chance, PgBouncer reuses server connections last-in, first-out), that RDS
+  Proxy pins the session on `pg_try_advisory_lock` and `set_config` and works, and drops RDS Proxy from the list of
+  transaction-mode poolers. `lock_timeout` is described as per lock acquisition; `transactionPerMigration` says that
+  by default an `ACCESS EXCLUSIVE` is held until the whole batch of pending migrations commits.
+- README, batched backfills: an index on the rows still to do (otherwise every batch walks past the rows already done),
+  new rows that keep the backfill from ending, and `max=N`.
+- README, "Why not X?": Atlas; pgroll keeps drizzle-kit as the generator (its ORM guide); drizzle-kit 1.0's
+  commutativity check in `check` and `generate`; drizzle-kit 0.31's `check` exits 1 on a snapshot collision; two
+  squawk rules that need a decision with pg-migrate (`require-lock-timeout`, `prefer-robust-stmts`); Flyway, Prisma
+  Migrate, node-pg-migrate and Liquibase have a migration lock; PR #6451 was closed when its base branch was deleted,
+  not by a review; a migration skipped by drizzle-orm 0.45 is applied out of order by the first deploy after an
+  upgrade to 1.x.
+- The query to look for INVALID indexes before switching marks indexes being built and partitioned ones.
+
+### Reproductions
+
+- `repro/1-invalid-index.mjs` retries the failed build with `IF NOT EXISTS` (it succeeds with a NOTICE and builds
+  nothing), and scripts 1 to 3 run their BEFORE side against drizzle-orm 1.0.0-rc.6 as well as 0.45.4.
+- `repro/4-out-of-order.mjs` upgrades a database where drizzle-orm 0.45.4 skipped a migration to drizzle-orm
+  1.0.0-rc.6: the first 1.x deploy applies it, out of order; pg-migrate refuses it on that deploy too.
+
 ## [0.9.1] - 2026-12-07
 
 ### Fixed

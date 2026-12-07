@@ -29,9 +29,10 @@ import { withLostConnection } from './with-lost-connection';
  *  0. before any query, the folder is read as the installed drizzle-orm reads it (`readMigrationsFolder`:
  *     a drizzle-kit 0.x folder with drizzle-orm 0.45, a 1.x folder with 1.x, anything else a refusal);
  *  1. the advisory lock: a second run waits for the first instead of applying the same thing;
- *  2. `lock_timeout` AFTER the lock: the waiting second run holds no tables, and
- *     there is no reason to limit its wait (otherwise it would refuse while the first
- *     one is honestly working);
+ *  2. `lock_timeout` AFTER the lock, and after the check that this session holds it: a refused run
+ *     (a pooler in transaction mode) leaves no session setting on a pooled server connection. The lock
+ *     wait itself is not covered by `lock_timeout` in either order: `pg_try_advisory_lock` never waits,
+ *     the wait is the poll loop with its own ceiling (`lockWaitMs`);
  *  3. refusal on INVALID indexes and on a migration drizzle would not apply in order (0.45: a timestamp
  *     older than the last applied one is skipped silently; 1.x: it is applied out of order, refused unless
  *     `allowOutOfOrder`), before any change; on 1.x, then the in-place upgrade of a 0.45 migrations table
@@ -95,7 +96,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
       };
       const refuseInvalid = async (): Promise<void> => {
         for (const schema of settings.invalidIndexSchemas) {
-          await refuseInvalidIndexes(client, announceOnce, schema);
+          await refuseInvalidIndexes(client, announceOnce, schema, settings.ignoreInvalidIndexes);
         }
       };
       await refuseInvalid();
@@ -135,6 +136,7 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
             lockTimeoutMs: settings.lockTimeoutMs,
             noTransactionLockTimeoutMs: settings.noTransactionLockTimeoutMs,
             invalidIndexSchemas: settings.invalidIndexSchemas,
+            ignoreInvalidIndexes: settings.ignoreInvalidIndexes,
             cleanupInvalidIndexes: options.cleanupInvalidIndexes === true,
             transactionPerMigration: options.transactionPerMigration === true,
             phase: options.phase,

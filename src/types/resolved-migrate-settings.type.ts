@@ -11,6 +11,8 @@ export interface ResolvedMigrateSettings {
   readonly schema: string;
   readonly journal: JournalLocation;
   readonly invalidIndexSchemas: readonly string[];
+  /** `schema.index` entries not refused when INVALID. */
+  readonly ignoreInvalidIndexes: readonly string[];
   readonly attempts: number;
   readonly backoffMs: number;
   readonly slowMigrationMs: number;

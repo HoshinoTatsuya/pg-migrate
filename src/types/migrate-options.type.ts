@@ -75,6 +75,15 @@ export interface MigrateOptions {
    */
   readonly invalidIndexSchemas?: readonly string[];
   /**
+   * INVALID indexes that are not refused, as `schema.index` (unquoted): an index of a partitioned table
+   * while its partitions are being attached (`CREATE INDEX … ON ONLY`, INVALID until the last
+   * `ATTACH PARTITION`), or one being fixed by hand. Each gets a log line on every run. They are not
+   * checked before a step outside a transaction is recorded either, so do not list an index that a
+   * migration of the folder builds. An index another session is building right now is never refused and
+   * need not be listed. Empty (the default): every other INVALID index refuses the deploy.
+   */
+  readonly ignoreInvalidIndexes?: readonly string[];
+  /**
    * `lock_timeout` of steps OUTSIDE a transaction, ms (default
    * `MIGRATE_DEFAULTS.NO_TRANSACTION_LOCK_TIMEOUT_MS`, 10 min). `CREATE INDEX
    * CONCURRENTLY` waits for the end of every transaction that writes to the table or holds

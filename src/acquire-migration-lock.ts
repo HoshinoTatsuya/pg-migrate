@@ -7,10 +7,9 @@ import { describeLockHolder } from './describe-lock-holder';
 import type { MigrateOptions } from './types/migrate-options.type';
 
 /**
- * Migration advisory lock with a wait ceiling. A waiting run holds no tables,
- * so `lock_timeout` does not apply to it (otherwise it would refuse while the
- * first one is honestly working), but it must not wait forever: the holder may be
- * a hung session of a crashed host. Every LOCK_REPORT_EVERY_MS a line with the
+ * Migration advisory lock with a wait ceiling. `pg_try_advisory_lock` never waits, so the
+ * wait is this poll loop and `lock_timeout` cannot cut it short in any order of the settings. A waiting
+ * run holds no tables, but it must not wait forever: the holder may be a hung session of a crashed host. Every LOCK_REPORT_EVERY_MS a line with the
  * holder (pid, application, state, start); at the ceiling, a refusal naming it.
  */
 export async function acquireMigrationLock(

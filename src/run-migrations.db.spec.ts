@@ -465,8 +465,19 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
           return typeof value === 'function' ? value.bind(target) : value;
         },
       });
+      const [mine, theirs] = await Promise.all(
+        [client, other].map(
+          async (session) =>
+            (await session.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid,
+        ),
+      );
+      // The refusal names the server connection the lock stayed on and how to release it: through a real
+      // pooler the unlock goes to some other connection, and the next deploy would wait for it.
       await expect(runMigrations(pooled, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        'not by this session',
+        `not by this session (backend pid ${theirs}; held by backend pid ${mine})`,
+      );
+      await expect(runMigrations(pooled, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
+        `release it from a direct connection with SELECT pg_terminate_backend(${mine})`,
       );
       expect((await client.query("SELECT to_regclass('big') AS t")).rows[0].t).toBeNull();
       expect(await advisoryLocks(client)).toBe(0);

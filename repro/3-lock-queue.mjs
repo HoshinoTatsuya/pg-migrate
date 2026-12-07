@@ -3,14 +3,16 @@
 // A long transaction has read `accounts` (a report, a stuck worker) and stays open. The deploy runs
 // ALTER TABLE accounts ADD COLUMN, which needs an ACCESS EXCLUSIVE lock and waits for that transaction. Every
 // later query on `accounts`, even a plain SELECT, queues behind the waiting ALTER. BEFORE: drizzle-orm's
-// migrate() sets no lock_timeout, so the application's queries wait for as long as the long transaction lives.
+// migrate() (0.45.4 and 1.0.0-rc.6) sets no lock_timeout, so the application's queries wait for as long as the
+// long transaction lives.
 // AFTER: pg-migrate sets lock_timeout (1 s here, 5 s by default) after taking its advisory lock: the ALTER gives
 // up with 55P03, the queue drains, the deploy fails loudly and can be retried.
 import { runMigrations } from '@hoshinotatsuya/pg-migrate';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 
-import { describeError, freshDatabase, journalFolder, outcome, report, waitFor } from './lib.mjs';
+import * as v1 from './drizzle-1/api.mjs';
+import { describeError, freshDatabase, journalFolder, migrationFolders, outcome, report, waitFor } from './lib.mjs';
 
 const INIT = {
   tag: '0000_accounts',
@@ -21,6 +23,15 @@ const INIT = {
   ],
 };
 const ALTER = { tag: '0001_accounts_note', when: 1_767_225_660_000, sql: ['ALTER TABLE accounts ADD COLUMN note text'] };
+/** The same two migrations in each drizzle-kit layout: `[deployed, next deploy]`. */
+const LAYOUT_045 = () => [journalFolder([INIT]), journalFolder([INIT, ALTER])];
+const LAYOUT_1 = () => [
+  migrationFolders([{ name: '20260101000000_accounts', sql: INIT.sql }]),
+  migrationFolders([
+    { name: '20260101000000_accounts', sql: INIT.sql },
+    { name: '20260101000100_accounts_note', sql: ALTER.sql },
+  ]),
+];
 const APP_QUERIES = 3;
 const QUEUE = `SELECT a.pid, l.mode, l.granted, a.state, left(regexp_replace(a.query, '\\s+', ' ', 'g'), 60) AS query
                  FROM pg_locks l JOIN pg_stat_activity a USING (pid)
@@ -28,15 +39,16 @@ const QUEUE = `SELECT a.pid, l.mode, l.granted, a.state, left(regexp_replace(a.q
                 ORDER BY l.granted DESC, a.query_start`;
 
 /** Long transaction, the migration waiting behind it, the application's queries waiting behind the migration. */
-async function queueBehindMigration(database, migrateWith) {
+async function queueBehindMigration(database, migrateWith, layout = LAYOUT_045) {
   const setup = await database.connect();
-  await migrateWith(setup, journalFolder([INIT]));
+  const [deployed, next] = layout();
+  await migrateWith(setup, deployed);
   const long = await database.connect();
   await long.query('BEGIN');
   await long.query('SELECT count(*) FROM accounts');
   const migrator = await database.connect();
   const migratorPid = (await migrator.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-  const migration = outcome(migrateWith(migrator, journalFolder([INIT, ALTER])));
+  const migration = outcome(migrateWith(migrator, next));
   await waitFor(
     setup,
     `SELECT 1 FROM pg_stat_activity WHERE pid = ${migratorPid} AND wait_event_type = 'Lock'`,
@@ -53,32 +65,51 @@ async function queueBehindMigration(database, migrateWith) {
 
 const r = report('3. A migration behind a long transaction blocks every query queued behind it');
 
-const before = await freshDatabase('queue_before');
-try {
-  const drizzleMigrate = (client, migrationsFolder) => migrate(drizzle({ client }), { migrationsFolder });
-  const run = await queueBehindMigration(before, drizzleMigrate);
-  const queue = await waitFor(
-    run.setup,
-    QUEUE,
-    (rows) => rows.filter((row) => !row.granted).length === APP_QUERIES + 1,
-    'the application queries queued behind the migration',
-  );
-  r.line('BEFORE (drizzle-orm 0.45.4 migrate(), no lock_timeout): the lock queue on accounts');
-  for (const row of queue) {
-    r.line(`  pid ${row.pid} ${row.granted ? 'holds  ' : 'waits  '} ${row.mode.padEnd(19)} ${row.state.padEnd(19)} ${row.query}`);
+/** BEFORE on one drizzle line: the queue, three seconds of it, then the long transaction ends. */
+async function before(name, title, layout, drizzleMigrate, printQueue) {
+  const database = await freshDatabase(name);
+  try {
+    const run = await queueBehindMigration(database, drizzleMigrate, layout);
+    const queue = await waitFor(
+      run.setup,
+      QUEUE,
+      (rows) => rows.filter((row) => !row.granted).length === APP_QUERIES + 1,
+      'the application queries queued behind the migration',
+    );
+    r.line(`BEFORE (${title}, no lock_timeout)${printQueue ? ': the lock queue on accounts' : ''}`);
+    if (printQueue) {
+      for (const row of queue) {
+        r.line(`  pid ${row.pid} ${row.granted ? 'holds  ' : 'waits  '} ${row.mode.padEnd(19)} ${row.state.padEnd(19)} ${row.query}`);
+      }
+    }
+    // Give the application queries time to finish if anything let them through; nothing does.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const stillWaiting = (await run.setup.query(QUEUE)).rows.filter((row) => !row.granted).length;
+    r.line(`  3 s later: ${stillWaiting} sessions still waiting (the migration + ${stillWaiting - 1} application queries)`);
+    await run.long.query('ROLLBACK');
+    const results = await Promise.all(run.queries);
+    const migration = await run.migration;
+    r.line(`  the long transaction ends -> migration ${migration.ok ? 'success' : describeError(migration.error)}; application queries waited ${Math.min(...results.map((x) => x.ms))}-${Math.max(...results.map((x) => x.ms))} ms`);
+    r.expect(stillWaiting === APP_QUERIES + 1 && migration.ok, `BEFORE (${title}): the application waited as long as the long transaction lived`);
+  } finally {
+    await database.drop();
   }
-  // Give the application queries time to finish if anything let them through; nothing does.
-  await new Promise((resolve) => setTimeout(resolve, 3000));
-  const stillWaiting = (await run.setup.query(QUEUE)).rows.filter((row) => !row.granted).length;
-  r.line(`  3 s later: ${stillWaiting} sessions still waiting (the migration + ${stillWaiting - 1} application queries)`);
-  await run.long.query('ROLLBACK');
-  const results = await Promise.all(run.queries);
-  const migration = await run.migration;
-  r.line(`  the long transaction ends -> migration ${migration.ok ? 'success' : describeError(migration.error)}; application queries waited ${Math.min(...results.map((x) => x.ms))}-${Math.max(...results.map((x) => x.ms))} ms`);
-  r.expect(stillWaiting === APP_QUERIES + 1 && migration.ok, 'BEFORE: the application waited as long as the long transaction lived');
-} finally {
-  await before.drop();
 }
+
+await before(
+  'queue_before_045',
+  'drizzle-orm 0.45.4 migrate()',
+  LAYOUT_045,
+  (client, migrationsFolder) => migrate(drizzle({ client }), { migrationsFolder }),
+  true,
+);
+await before(
+  'queue_before_1',
+  'drizzle-orm 1.0.0-rc.6 migrate()',
+  LAYOUT_1,
+  (client, migrationsFolder) => v1.migrate(v1.drizzle({ client }), { migrationsFolder }),
+  false,
+);
 
 const after = await freshDatabase('queue_after');
 try {

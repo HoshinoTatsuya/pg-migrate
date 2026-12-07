@@ -83,6 +83,16 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
       throw new Error('invalidIndexSchemas: empty schema name');
     }
   }
+  for (const entry of options.ignoreInvalidIndexes ?? []) {
+    // Exactly `schema.index` as the catalog spells them: a bare name, a quoted one or one with spaces
+    // would never match, and the index it was meant for would still refuse the deploy without a hint why.
+    const dot = typeof entry === 'string' ? entry.indexOf('.') : -1;
+    if (dot <= 0 || dot === entry.length - 1 || entry !== entry.trim() || entry.includes('"')) {
+      throw new Error(
+        `ignoreInvalidIndexes: "${String(entry)}" is not schema.index (unquoted, as in pg_namespace and pg_class)`,
+      );
+    }
+  }
   if (
     options.phase !== undefined &&
     !Object.values(MIGRATION_PHASE).includes(options.phase as MigrationPhase)
@@ -113,6 +123,7 @@ export function resolveMigrateSettings(options: MigrateOptions): ResolvedMigrate
     invalidIndexSchemas: [
       ...new Set([schema, options.migrationsSchema ?? schema, ...(options.invalidIndexSchemas ?? [])]),
     ],
+    ignoreInvalidIndexes: [...(options.ignoreInvalidIndexes ?? [])],
     attempts: retry?.attempts ?? 1,
     backoffMs: retry?.backoffMs ?? 0,
     slowMigrationMs,
