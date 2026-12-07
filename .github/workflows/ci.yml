@@ -52,3 +52,34 @@ jobs:
             .jest-report.json
             .jest-report.drizzle-1.json
           if-no-files-found: ignore
+
+  consumers:
+    # The packed package in throwaway consumer projects (CommonJS, node16, nodenext and bundler ESM, TypeScript 7)
+    # with drizzle-orm 0.45 and 1.0: tsc, and a real migration plus drift check through the entry point.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run test:consumers
+
+  repro:
+    # repro/: every deploy failure of the README reproduced against drizzle-orm 0.45.4 and 1.0.0-rc.6 next to
+    # pg-migrate built from this commit (postgres:17-alpine through docker compose). A script exits non-zero
+    # when either side stops behaving as documented, so a regression turns this job red.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: sh repro/run.sh

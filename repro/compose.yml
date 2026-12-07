@@ -1,0 +1,18 @@
+# The database of the reproductions; repro/run.sh starts it, runs the scripts against it and removes it.
+# Data lives in tmpfs: nothing is left on disk.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: repro
+      POSTGRES_PASSWORD: repro
+    ports:
+      - '127.0.0.1::5432'
+    tmpfs:
+      - /var/lib/postgresql/data
+    # Ready means a query over TCP: the temporary server of initdb listens only on the socket and restarts.
+    healthcheck:
+      test: ['CMD-SHELL', "psql -h 127.0.0.1 -U repro -d postgres -tAc 'select 1' | grep -q 1"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
