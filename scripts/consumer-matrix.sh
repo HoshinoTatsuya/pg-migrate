@@ -34,16 +34,20 @@ trap cleanup EXIT
 TARBALL="$(ls "${WORK}"/hoshinotatsuya-pg-migrate-*.tgz)"
 
 failures=0
-SHIPPED_EXTRA="$(tar -tzf "${TARBALL}" | grep -E '^package/(repro|test-fixtures|test-deps|scripts|src|examples)/' || true)"
+# The listing is read into a variable and matched without a pipe into grep -q: with pipefail, `tar -tzf | grep -q`
+# fails when grep stops reading early and the writer gets SIGPIPE on a long listing (seen on Linux CI), which
+# looked like a missing dist/index.js.
+LISTING="$(tar -tzf "${TARBALL}")"
+SHIPPED_EXTRA="$(printf '%s\n' "${LISTING}" | grep -E '^package/(repro|test-fixtures|test-deps|scripts|src|examples)/' || true)"
 if [[ -n "${SHIPPED_EXTRA}" ]]; then
   echo "tarball: ships files that are not part of the package:"
-  echo "${SHIPPED_EXTRA}" | head -5
+  printf '%s\n' "${SHIPPED_EXTRA}" | sed -n '1,5p'
   failures=$((failures + 1))
-elif ! tar -tzf "${TARBALL}" | grep -q '^package/dist/index.js$'; then
+elif [[ $'\n'"${LISTING}"$'\n' != *$'\npackage/dist/index.js\n'* ]]; then
   echo "tarball: no dist/index.js"
   failures=$((failures + 1))
 else
-  echo "tarball: $(tar -tzf "${TARBALL}" | wc -l | tr -d ' ') files, dist and docs only"
+  echo "tarball: $(printf '%s\n' "${LISTING}" | wc -l | tr -d ' ') files, dist and docs only"
 fi
 
 # A drizzle-kit 0.x folder with its snapshot, for the 0.45 cases.
