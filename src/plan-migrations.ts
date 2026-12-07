@@ -8,6 +8,7 @@ import { outOfOrderMigrations } from './out-of-order-migrations';
 import { pendingMigrations } from './pending-migrations';
 import { planSteps } from './plan-steps';
 import { readMigrationsFolder } from './read-migrations-folder';
+import { sqlWithoutLiterals } from './sql-without-literals';
 import type { MigrationPlan } from './types/migration-plan.type';
 import type { PlanOptions } from './types/plan-options.type';
 
@@ -46,7 +47,8 @@ export async function planMigrations(client: Client, options: PlanOptions): Prom
         when: migration.file.folderMillis,
         phase: migration.directives.phase,
         statements: migration.file.sql
-          .filter((statement) => statement.trim() !== '')
+          // A chunk of comments only (a header followed by a statement-breakpoint) runs nothing.
+          .filter((statement) => sqlWithoutLiterals(statement).trim() !== '')
           .map((statement) => ({ text: statement.trim(), lock: classifyStatementLock(statement) })),
       })),
     })),

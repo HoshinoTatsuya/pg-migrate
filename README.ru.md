@@ -47,14 +47,22 @@ pg-migrate — исполнитель для готового каталога d
 | `CREATE INDEX CONCURRENTLY` в миграции | падает: все ожидающие миграции идут одной транзакцией ([#860](https://github.com/drizzle-team/drizzle-orm/issues/860), открыт) | так же | заголовок `-- pg-migrate:no-transaction` |
 | что нужно | ничего, кроме drizzle-orm | ничего, кроме drizzle-orm | drizzle-orm и `pg` (только node-postgres), одна сессия, не пулер в transaction mode |
 
-| Инструмент | Что это | Что он делает, а pg-migrate нет | Вместе с pg-migrate |
-|---|---|---|---|
-| [squawk](https://squawkhq.com/docs/) | линтер: читает SQL миграций, не выполняет его | много правил на опасные операторы (например `require-concurrent-index-creation`, `adding-not-nullable-field`), проверка в pull request до любого запуска | дополняет: squawk проверяет файлы `.sql` drizzle-kit в CI, pg-migrate выполняет их на деплое |
-| [pgroll](https://github.com/xataio/pgroll) | бинарник на Go со своими JSON-операциями миграций | отдаёт старую и новую версию схемы одновременно (представления поверх таблиц, `start` / `complete` / `rollback`), так что смена колонки не требует ручного expand/contract | другая модель миграций: заменяет каталог drizzle-kit, а не выполняет его |
-| [graphile-migrate](https://github.com/graphile/migrate) | инструмент миграций на чистом SQL со своим каталогом (`current.sql`, `commit`) | быстрая локальная итерация (`watch` перезапускает текущую миграцию), закоммиченные миграции сверяются по хэшу | другой процесс: заменяет миграции drizzle-kit, а не выполняет их |
-| несколько строк вокруг `migrate()` (`pg_advisory_lock`, `SET lock_timeout`) | свой скрипт деплоя | без зависимости; достаточно, пока ни одной миграции не нужен `CONCURRENTLY` и ветки вливаются по порядку | drizzle всё равно гонит все ожидающие миграции одной транзакцией, и ничто в этих строках не проверяет INVALID-индексы и порядок влитых миграций |
+Другие инструменты для безопасных миграций Postgres решают соседние задачи. Каждая строка — по документации или
+исходникам самого инструмента (прочитано 2026-12-07; drizzle-kit 0.31.11):
 
-**Проверьте сами.** [`repro/`](repro/README.md) воспроизводит четыре строки таблицы выше на одноразовом Postgres
+| Инструмент | Что это | Где он делает больше pg-migrate | С каталогом drizzle-kit |
+|---|---|---|---|
+| [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | CLI drizzle: читает каталог и таблицу миграций, применяет новое | никаких лишних зависимостей; с 0.31.11 `drizzle-kit check` предупреждает о метках времени в журнале, из-за которых миграцию пропустят (это предупреждение: код возврата не меняется) | тот же мигратор, что и `migrate()` (с драйвером `pg` drizzle-kit 0.31.11 импортирует его из `drizzle-orm/node-postgres/migrator`), так что строки первой таблицы относятся и к нему; вычитано из исходников, CLI не запускался |
+| [squawk](https://squawkhq.com/docs/) | линтер SQL миграций, обычно на пул-реквестах | десятки правил до того, как что-либо запустится: `require-concurrent-index-creation`, `adding-not-nullable-field`, [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) и другие | дополняет: squawk проверяет `.sql` от drizzle-kit в CI, pg-migrate применяет их при деплое |
+| [pgroll](https://github.com/xataio/pgroll) | миграции без простоя с откатом: представления отдают старую и новую схему одновременно, команды `start`, `complete`, `rollback` | настоящие изменения колонок без простоя и мгновенный откат, которые фазы expand/contract в pg-migrate оставляют вам; `lock_timeout` по умолчанию (500 мс, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); пакетный бэкфилл | заменяет каталог: [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx) переводит SQL в формат pgroll, а дальше источником правды становятся его собственные файлы |
+| [reshape](https://github.com/fabianlindfors/reshape) | та же модель, что у pgroll: представления и триггеры держат старую и новую схему рабочими во время выкатки, команды `migration start`, `complete` и `abort`; миграции в TOML или JSON | изменения схемы без простоя, как у pgroll | заменяет каталог своими файлами миграций |
+| [graphile-migrate](https://github.com/graphile/migrate) | SQL-миграции только вперёд, с `current.sql`, `watch` и `commit` | быстрая итерация локально; отказывает, если закоммиченную миграцию изменили (по хешу; pg-migrate в этом случае лишь пишет строку в лог); `--! no-transaction`; `migrate` идёт под `pg_try_advisory_lock`, и второй прогон сразу падает ([`src/pgReal.ts`](https://github.com/graphile/migrate/blob/main/src/pgReal.ts)) | заменяет миграции drizzle-kit, а не запускает их |
+| несколько строк вокруг `migrate()` | `pg_advisory_lock` и `SET lock_timeout` в своём скрипте деплоя | никаких зависимостей | хватает, пока ни одной миграции не нужен `CONCURRENTLY` и ветки вливаются по порядку; drizzle всё равно гонит все ожидающие миграции одной транзакцией, а INVALID-индексы и порядок влитых миграций эти строки не проверяют |
+
+Если вы начинаете с нуля и вам нужны изменения колонок без простоя, pgroll или reshape подойдут лучше. Если хотите
+оставить drizzle-kit источником миграций, pg-migrate вместе со squawk закрывают и деплой, и ревью.
+
+**Проверьте сами.** [`repro/`](repro/README.md) воспроизводит четыре строки первой таблицы на одноразовом Postgres
 одной командой (`sh repro/run.sh`): INVALID-индекс после упавшего `CREATE INDEX CONCURRENTLY`, два мигратора разом,
 очередь блокировок за длинной транзакцией и миграцию, влитую после более новой, — каждую сначала с `migrate()`
 drizzle-orm (0.45.4, и 1.0.0-rc.6 там, где поведение отличается), потом с pg-migrate. Описание в `repro/README.md`
@@ -328,10 +336,24 @@ ALTER TABLE items DROP COLUMN legacy_status
 
 План без применения для `deploy --plan`: шаги (в транзакции / вне / порциями), операторы и блокировка каждого
 (`classifyStatementLock`: `CREATE INDEX` — SHARE, останавливает запись; `CONCURRENTLY` — SHARE UPDATE EXCLUSIVE;
-`ALTER TABLE` — ACCESS EXCLUSIVE; незнакомое — «not classified», а не «безопасно»), отложенные contract-миграции и,
-на drizzle-orm 1.x, `outOfOrder`: ожидающие миграции старше последней применённой, на которых `runMigrations` без
-`allowOutOfOrder` отказывает. Только чтение таблицы миграций (таблица 0.45 под 1.x читается так, как её назвало бы
-обновление), без лока.
+`ALTER TABLE` — ACCESS EXCLUSIVE; новая таблица с внешним ключом — SHARE ROW EXCLUSIVE на таблице, на которую он
+ссылается, останавливает запись в неё; `PARTITION OF` — ACCESS EXCLUSIVE на родительской таблице; новый объект, который
+так на таблицы не ссылается, — «no blocking lock»; незнакомое — «not classified», а не «безопасно»), отложенные
+contract-миграции и, на drizzle-orm 1.x, `outOfOrder`: ожидающие миграции старше последней применённой, на которых
+`runMigrations` без `allowOutOfOrder` отказывает. Только чтение таблицы миграций (таблица 0.45 под 1.x читается так,
+как её назвало бы обновление), без лока. `formatMigrationPlan` печатает оператор без строк заголовка и комментариев
+перед ним: заголовок виден как вид шага. Для трёх миграций — таблица, индекс с `-- pg-migrate:no-transaction` и
+бэкфилл с `-- pg-migrate:batched batch=5000 pause=20` (вывод `src/statement-lock.db.spec.ts`, drizzle-orm 0.45,
+Postgres 17.11, 2026-12-07):
+
+```text
+step 1 (transaction): 0000_notes
+  0000_notes: CREATE TABLE notes (id serial PRIMARY KEY, status text) — no blocking lock: a new object; existing tables are at most read (ACCESS SHARE, which waits only behind ACCESS EXCLUSIVE)
+step 2 (no-transaction): 0001_notes_status_idx
+  0001_notes_status_idx: CREATE INDEX CONCURRENTLY IF NOT EXISTS notes_status_idx ON notes (status) — SHARE UPDATE EXCLUSIVE: builds the index without stopping writes; outside a transaction
+step 3 (batched): 0002_notes_status_backfill
+  0002_notes_status_backfill: UPDATE notes SET status = 'new' WHERE id IN (SELECT id FROM notes WHERE status IS NULL LIMIT $1) — ROW EXCLUSIVE: row locks are held until the end of the transaction: backfill in batches (batched)
+```
 
 ### `detectSchemaDrift(client, { migrationsFolder, schema?, ignoreTables?, migrationsSchema?, migrationsTable? })`
 

@@ -5,6 +5,34 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.9.1] - 2026-12-07
+
+### Fixed
+
+- `formatMigrationPlan` printed the migration file header (`-- pg-migrate:no-transaction`,
+  `-- pg-migrate:batched batch=5000 pause=20`) as the start of the statement text, and `— —:` for a statement that
+  takes no blocking lock. A statement is now printed without the comment lines before it (the header is already
+  shown as the step kind), and a new object that blocks nothing is `no blocking lock`. `MigrationPlan` itself is
+  unchanged: `statement.text` still holds the statement as written, `lock.mode` is still `'—'` for such a statement.
+- `planMigrations` listed a chunk of comments only (a header followed by `--> statement-breakpoint`) as a statement,
+  "not classified". Such a chunk runs nothing and is no longer listed.
+- `classifyStatementLock` called every `CREATE TABLE` "a new object: existing tables are not locked". Measured in
+  `pg_locks` on Postgres 15.20 and 17.11 (now `src/statement-lock.db.spec.ts`), a new table that names an existing one
+  locks it until the transaction ends: a foreign key takes SHARE ROW EXCLUSIVE on the referenced table (its writes
+  stop), `PARTITION OF` ACCESS EXCLUSIVE on the parent, `INHERITS` SHARE UPDATE EXCLUSIVE on the parent; and
+  `CREATE OR REPLACE VIEW` takes ACCESS EXCLUSIVE on the existing view (its readers wait). These are classified so
+  now. Other new objects take at most ACCESS SHARE on the tables they name, and their note says so.
+
+### Documentation
+
+- README "Why not X?": the tools table follows the article's comparison. graphile-migrate runs `migrate` under
+  `pg_try_advisory_lock` (a second run fails at once), refuses an edited committed migration by hash and has
+  `--! no-transaction`; pgroll sets `lock_timeout` by default (500 ms), has batched backfills and `pgroll convert`;
+  reshape and `drizzle-kit migrate` have rows (drizzle-kit 0.31.11's `drizzle-kit check` warns about journal
+  timestamps that can cause a skip); squawk's `require-lock-timeout` is linked.
+- README: the plan output for a table, a `no-transaction` index and a `batched` backfill, quoted from the spec run
+  that holds it.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

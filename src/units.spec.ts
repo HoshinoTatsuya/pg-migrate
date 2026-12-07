@@ -256,6 +256,14 @@ describe('type comparison and statement locks', () => {
     ['ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES u (id)', 'SHARE ROW EXCLUSIVE', true],
     ['UPDATE t SET a = 1', 'ROW EXCLUSIVE', false],
     ['CREATE TABLE t (x int)', '—', false],
+    ['CREATE TABLE t (x int) PARTITION BY RANGE (x)', '—', false],
+    ['CREATE TABLE t (inherits int)', '—', false],
+    ['CREATE VIEW v AS SELECT a FROM t', '—', false],
+    ['CREATE TABLE t (a int REFERENCES u (id))', 'SHARE ROW EXCLUSIVE', true],
+    ['CREATE TABLE t (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES u (id))', 'SHARE ROW EXCLUSIVE', true],
+    ['CREATE TABLE t1 PARTITION OF t FOR VALUES FROM (0) TO (10)', 'ACCESS EXCLUSIVE', true],
+    ['CREATE TABLE c (x int) INHERITS (t)', 'SHARE UPDATE EXCLUSIVE', false],
+    ['CREATE OR REPLACE VIEW v AS SELECT a FROM t', 'ACCESS EXCLUSIVE', false],
     ['VACUUM t', undefined, false],
   ])('%s — %s', (statement, mode, blocksWrites) => {
     const lock = classifyStatementLock(statement);

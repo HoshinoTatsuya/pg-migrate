@@ -1,5 +1,6 @@
 import { statementLock } from '../statement-lock';
 import type { StatementLock } from '../types/statement-lock.type';
+import { NO_LOCK_MODE } from './no-lock-mode.constant';
 
 /**
  * Which lock a statement takes, by the start of its text (without comments).
@@ -83,8 +84,53 @@ export const STATEMENT_LOCK_RULES: ReadonlyArray<readonly [RegExp, StatementLock
     ),
   ],
   [/^INSERT\b/i, statementLock('ROW EXCLUSIVE', false, false, 'an ordinary write')],
+  // A new table that names an existing one locks that one until the end of the transaction (measured in pg_locks
+  // on Postgres 15.20 and 17.11, src/statement-lock.db.spec.ts): PARTITION OF takes ACCESS EXCLUSIVE on the
+  // parent, a foreign key SHARE ROW EXCLUSIVE on the referenced table, INHERITS SHARE UPDATE EXCLUSIVE on the parent.
   [
-    /^CREATE\s+(TABLE|SCHEMA|TYPE|SEQUENCE|EXTENSION|(OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE|VIEW))\b/i,
-    statementLock('—', false, false, 'a new object: existing tables are not locked'),
+    /^CREATE\s+TABLE\b.*\bPARTITION\s+OF\b/is,
+    statementLock(
+      'ACCESS EXCLUSIVE',
+      true,
+      true,
+      'the parent table is unavailable until the transaction ends',
+    ),
+  ],
+  [
+    /^CREATE\s+TABLE\b.*\b(FOREIGN\s+KEY|REFERENCES)\b/is,
+    statementLock(
+      'SHARE ROW EXCLUSIVE',
+      true,
+      false,
+      'the referenced table: writes to it stop until the transaction ends',
+    ),
+  ],
+  [
+    /^CREATE\s+TABLE\b.*\)\s*INHERITS\s*\(/is,
+    statementLock(
+      'SHARE UPDATE EXCLUSIVE',
+      false,
+      false,
+      'the parent table: writes go on, its schema changes and VACUUM wait',
+    ),
+  ],
+  // Replacing an existing view takes ACCESS EXCLUSIVE on the view (measured as above): its readers wait.
+  [
+    /^CREATE\s+OR\s+REPLACE\s+VIEW\b/i,
+    statementLock(
+      'ACCESS EXCLUSIVE',
+      false,
+      true,
+      'an existing view of that name: its readers wait until the transaction ends',
+    ),
+  ],
+  [
+    /^CREATE\s+(TABLE|SCHEMA|TYPE|SEQUENCE|EXTENSION|(OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE)|VIEW)\b/i,
+    statementLock(
+      NO_LOCK_MODE,
+      false,
+      false,
+      'a new object; existing tables are at most read (ACCESS SHARE, which waits only behind ACCESS EXCLUSIVE)',
+    ),
   ],
 ]);
