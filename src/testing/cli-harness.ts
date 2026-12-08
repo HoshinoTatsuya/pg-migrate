@@ -29,7 +29,7 @@ import { dropDatabase } from './drop-database';
  * Postgres. `beforeAll`: the built `dist/` (refused when older than `src/`: run `pnpm build`) is copied into
  * `<project>/node_modules/@hoshinotatsuya/pg-migrate`, with `drizzle-orm` of this jest run's line and `pg`
  * linked next to it, and a login role is created whose password has reserved URL characters and a unique hex
- * token. `beforeEach`: a database owned by that role.
+ * token (and `"` and `\`, which JSON escapes). `beforeEach`: a database owned by that role.
  *
  * EVERY run checks that the token (the password in every encoding contains it unchanged) appears neither in
  * stdout nor in stderr nor in any report file the test names: the leak check covers every path the suite
@@ -40,7 +40,8 @@ export const cliHarness = (adminUrl: string | undefined) => {
   const token = randomBytes(8).toString('hex');
   // Not derived from the token: the role name is printed on purpose (user), the password never.
   const role = `cli_${randomBytes(6).toString('hex')}`;
-  const password = `P:/?#[]@!$&'()*+,;=%-${token}`;
+  // `"` and `\` change inside a JSON string: a scrubber run over serialised JSON would miss the raw form.
+  const password = `P:/?#[]@!$&'()*+,;="\\%-${token}`;
   const otherLine = TEST_DRIZZLE_LINE === DRIZZLE_LINE.v1 ? DRIZZLE_LINE.v045 : DRIZZLE_LINE.v1;
   const drizzleOf = (line: string): string =>
     realpathSync(

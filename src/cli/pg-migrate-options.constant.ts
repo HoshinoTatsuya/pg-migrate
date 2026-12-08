@@ -37,6 +37,7 @@ export const PG_MIGRATE_OPTIONS = Object.freeze({
     'allow-out-of-order': { type: 'boolean' },
     'slow-migration-ms': { type: 'string' },
     'fail-if-pending': { type: 'boolean' },
+    'fail-if-edited': { type: 'boolean' },
     'ignore-table': { type: 'string', multiple: true },
   },
   common: [
@@ -76,7 +77,7 @@ export const PG_MIGRATE_OPTIONS = Object.freeze({
       'allow-out-of-order',
       'slow-migration-ms',
     ],
-    plan: ['transaction-per-migration', 'phase', 'fail-if-pending'],
+    plan: ['transaction-per-migration', 'phase', 'fail-if-pending', 'fail-if-edited'],
     drift: ['schema', 'ignore-table'],
   },
 } as const);

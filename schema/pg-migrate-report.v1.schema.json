@@ -28,7 +28,7 @@
     "command": { "enum": ["migrate", "plan", "drift", null] },
     "outcome": {
       "type": "string",
-      "description": "migrate: applied, up-to-date, refused, lock-wait-exceeded, failed, unknown, interrupted; plan: planned, pending; drift: no-drift, drift, undetermined; any command: usage-error, connect-failed, internal-error"
+      "description": "migrate: applied, up-to-date, refused, lock-wait-exceeded, failed, unknown, interrupted; plan: planned, pending, edited; drift: no-drift, drift, undetermined; any command: usage-error, connect-failed, interrupted, internal-error"
     },
     "exitCode": { "type": "integer", "minimum": 0, "maximum": 125 },
     "changed": { "type": ["boolean", "null"] },
@@ -88,9 +88,10 @@
         { "type": "null" },
         {
           "type": "object",
-          "required": ["tags", "kind", "leftInvalidIndexes"],
+          "required": ["tags", "kind", "failedTag", "leftInvalidIndexes"],
           "properties": {
             "tags": { "type": "array", "items": { "type": "string" } },
+            "failedTag": { "type": ["string", "null"] },
             "kind": { "$ref": "#/definitions/kind" },
             "leftInvalidIndexes": {
               "type": "array",

@@ -28,6 +28,15 @@ export function readFolderMigrations(migrationsFolder: string): MigrationsFolder
   const files = drizzle.readMigrationFiles(migrationsFolder);
   if (line === DRIZZLE_LINE.v045) {
     const journal = readJournalFile(migrationsFolder);
+    if (journal.entries.length === 0 && files.length === 0) {
+      // As refused as an empty folder: "nothing to apply" against a journal with no entries is a deploy from
+      // the wrong folder (or before the first drizzle-kit generate) reported as success.
+      throw new RefusalError(
+        REFUSAL_REASON.folder,
+        `migrations folder ${migrationsFolder} has no migrations: meta/_journal.json lists no entries. ` +
+          'Is migrationsFolder the drizzle-kit `out` folder, and was drizzle-kit generate run?',
+      );
+    }
     return {
       path: migrationsFolder,
       line,

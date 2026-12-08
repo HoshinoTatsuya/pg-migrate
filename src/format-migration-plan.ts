@@ -15,12 +15,19 @@ export function formatMigrationPlan(plan: MigrationPlan): string[] {
           `out of order (older than the last applied one; runMigrations refuses them without allowOutOfOrder): ${plan.outOfOrder.join(', ')}`,
         ]
       : [];
+  const edited =
+    plan.edited.length > 0
+      ? [
+          `edited after being applied (not repeated; the database matches the previous text — or the folder is another application's): ${plan.edited.join(', ')}`,
+        ]
+      : [];
   if (plan.steps.length === 0) {
     return [
       plan.deferred.length > 0
         ? `nothing to apply; deferred until phase contract: ${plan.deferred.join(', ')}`
         : 'nothing to apply',
       ...outOfOrder,
+      ...edited,
     ];
   }
   const lines: string[] = [];
@@ -46,5 +53,5 @@ export function formatMigrationPlan(plan: MigrationPlan): string[] {
   if (plan.deferred.length > 0) {
     lines.push(`deferred until phase contract: ${plan.deferred.join(', ')}`);
   }
-  return [...lines, ...outOfOrder];
+  return [...lines, ...outOfOrder, ...edited];
 }

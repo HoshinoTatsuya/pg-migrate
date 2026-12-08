@@ -1,5 +1,6 @@
 import type { Client } from 'pg';
 import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { editedByTimestamp } from './edited-by-timestamp';
 import { quoteIdent } from './quote-ident';
 import { RefusalError } from './refusal.error';
 import type { JournalLocation } from './types/journal-location.type';
@@ -44,27 +45,21 @@ export async function refuseSkippedInJournal(
   }
   const last = Math.max(...applied.map((row) => Number(row.created_at)));
   const appliedHashes = new Set(applied.map((row) => row.hash));
-  const appliedMillis = new Set(applied.map((row) => Number(row.created_at)));
 
   const files = folder.migrations.map((migration) => ({ ...migration.file, tag: migration.tag }));
   const behind = files.filter((file) => file.folderMillis <= last && !appliedHashes.has(file.hash));
 
   // The timestamp of an applied entry is "taken" by another folder file whose hash is applied:
   // this file is not an edit of an applied migration but another migration with the same timestamp,
-  // and drizzle would skip it just as silently.
-  const appliedHere = new Set(
-    files.filter((file) => appliedHashes.has(file.hash)).map((file) => file.folderMillis),
-  );
-  const edited = behind.filter(
-    (file) => appliedMillis.has(file.folderMillis) && !appliedHere.has(file.folderMillis),
-  );
-  if (edited.length > 0) {
+  // and drizzle would skip it just as silently (editedByTimestamp).
+  const editedTags = new Set(editedByTimestamp(folder, applied).map((migration) => migration.tag));
+  if (editedTags.size > 0) {
     log(
-      `applied migrations were edited after being applied: ${edited.map((file) => file.tag).join(', ')} — ` +
-        'drizzle will not repeat them, the database matches the previous text',
+      `applied migrations were edited after being applied: ${[...editedTags].join(', ')} — ` +
+        'drizzle will not repeat them, the database matches the previous text (plan lists them as edited)',
     );
   }
-  const skipped = behind.filter((file) => !edited.includes(file));
+  const skipped = behind.filter((file) => !editedTags.has(file.tag));
   if (skipped.length > 0) {
     throw new RefusalError(
       REFUSAL_REASON.skipped,

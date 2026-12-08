@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import type { Client } from 'pg';
-
+import type { AtomicFile } from '../cli-kit/atomic-file.type';
 import { classifyConnectError } from '../cli-kit/classify-connect-error';
 import type { CliConnection } from '../cli-kit/cli-connection.type';
 import { CliUsageError } from '../cli-kit/cli-usage.error';
@@ -14,10 +14,9 @@ import { errorText } from '../cli-kit/error-text';
 import { EXIT_CODE } from '../cli-kit/exit-code.constant';
 import { logLine } from '../cli-kit/log-line';
 import { looksLikeConnectionString } from '../cli-kit/looks-like-connection-string';
-import { openReportFile } from '../cli-kit/open-report-file';
-import type { ReportFile } from '../cli-kit/report-file.type';
+import { openAtomicFile } from '../cli-kit/open-atomic-file';
 import { scrubDeep } from '../cli-kit/scrub-deep';
-import { secretsFromEnv } from '../cli-kit/secrets-from-env';
+import { secretForms } from '../cli-kit/secret-forms';
 import { MIGRATE_DEFAULTS } from '../constants/migrate-defaults.constant';
 import { MIGRATION_PHASE } from '../constants/migration-phase.constant';
 import { REFUSAL_REASON } from '../constants/refusal-reason.constant';
@@ -52,9 +51,11 @@ import { stepLine } from './step-line';
  * report file, the connection settings, the drizzle-orm check, and only then the library is loaded and the
  * database contacted. Every byte to stdout, stderr and the report file passes the scrubber.
  *
- * Signals: the first SIGINT/SIGTERM aborts the run's signal (the lock wait stops at once, a running step ends,
- * the next one does not start: exit 8); the second destroys the socket (the server rolls the running
- * transaction back: exit 7, the outcome of that step is unknown).
+ * Signals: in migrate the first SIGINT/SIGTERM aborts the run's signal (the lock wait stops at once, a running
+ * step ends, the next one does not start: exit 8; after the last step there is nothing left to stop: exit 0 with
+ * the signal in the report); the second terminates the session from a second connection and destroys the socket
+ * (the server rolls the running transaction back and frees the lock: exit 7, the outcome of that step is
+ * unknown). plan and drift only read: the first signal stops them at once (exit 8).
  */
 export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliIo): Promise<number> {
   const started = io.now();
@@ -74,7 +75,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
   const loose = lenient.values as Record<string, unknown>;
   const urlEnvName = typeof loose['url-env'] === 'string' ? loose['url-env'] : undefined;
   const scrub = createScrubber(
-    secretsFromEnv(
+    secretForms(
       io.env,
       ['DATABASE_URL', ...(urlEnvName !== undefined && ENV_NAME.test(urlEnvName) ? [urlEnvName] : [])],
       argv,
@@ -87,7 +88,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
   const command: PgMigrateCommand | null =
     first === 'migrate' || first === 'plan' || first === 'drift' ? first : null;
   const log = (level: 'info' | 'warn' | 'error', message: string): void => {
-    io.stderr(`${scrub(logLine(logFormat, 'pg-migrate', level, message, io.now()))}\n`);
+    io.stderr(`${logLine(logFormat, 'pg-migrate', level, message, io.now(), scrub)}\n`);
   };
   const state: {
     connection: CliConnection['display'] | null;
@@ -118,7 +119,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
     pending: null,
     drift: null,
   };
-  let reportFile: ReportFile | undefined;
+  let reportFile: AtomicFile | undefined;
 
   const finish = (
     exitCode: number,
@@ -164,7 +165,10 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
       try {
         reportFile?.write(text);
       } catch (writeError) {
-        log('warn', `--json-file: the report was not written: ${errorText(writeError, false)}`);
+        log(
+          'error',
+          `--json-file ${reportFile?.path ?? ''}: the report was not written (${errorText(writeError, false)}); the exit code is the run's`,
+        );
       }
     }
     return exitCode;
@@ -182,7 +186,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
 
   try {
     if (typeof loose['json-file'] === 'string') {
-      reportFile = openReportFile('--json-file', loose['json-file'], io.cwd);
+      reportFile = openAtomicFile(resolve(io.cwd, loose['json-file']), '--json-file');
     }
     if (argv.some((token) => looksLikeConnectionString(token))) {
       return usage(
@@ -352,20 +356,73 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
 
     const controller = new AbortController();
     let client: Client | undefined;
+    let terminating: Promise<void> | undefined;
+    // Destroying the socket alone does not stop the server: it notices the closed connection only when it next
+    // writes to it, so a long statement (an UPDATE, a CREATE INDEX under ACCESS EXCLUSIVE) runs to its end after
+    // the CLI exited, holding its locks and the migration lock. A second connection terminates the backend
+    // first (pg_terminate_backend waits up to 5 s for it to end: the transaction is rolled back, the lock freed).
+    const terminate = async (target: Client): Promise<void> => {
+      const pid = (target as unknown as { processID?: unknown }).processID;
+      let killer: Client | undefined;
+      try {
+        if (typeof pid !== 'number') {
+          throw new Error('the backend pid of the session is unknown');
+        }
+        killer = await library.connectWithRetry(connection.config, 5_000, 1_000, () => undefined, {
+          retryable: () => false,
+        });
+        const done = await killer.query<{ done: boolean }>(
+          'SELECT pg_terminate_backend($1::int, 5000) AS done',
+          [pid],
+        );
+        if (done.rows[0]?.done !== true) {
+          throw new Error(`pg_terminate_backend(${pid}) did not confirm the end within 5 s`);
+        }
+        log(
+          'warn',
+          `the session (backend ${pid}) was terminated: its transaction is rolled back, its locks freed`,
+        );
+      } catch (error) {
+        log(
+          'error',
+          `could not terminate the session from a second connection (${errorText(error, false)}): the server may ` +
+            'keep running the current statement, holding its locks and the migration lock, until it ends',
+        );
+      } finally {
+        if (killer !== undefined) {
+          await closeClient(killer);
+        }
+        (
+          target as unknown as { connection?: { stream?: { destroy?: () => void } } }
+        ).connection?.stream?.destroy?.();
+      }
+    };
+    const stopNow = (): void => {
+      controller.abort(
+        Object.assign(new Error(`${state.signal ?? 'a signal'} received`), { name: 'AbortError' }),
+      );
+      if (client !== undefined && terminating === undefined) {
+        terminating = terminate(client);
+      }
+    };
     const offSignal = io.onSignal((signal) => {
       if (state.signal === null) {
         state.signal = signal;
+        if (command !== 'migrate') {
+          // plan and drift only read: nothing to finish, stop at once.
+          log('warn', `${signal} received: stopping (${command} changes nothing)`);
+          stopNow();
+          return;
+        }
         log('warn', `${signal} received: stopping after the current step (send it again to abort the step)`);
         controller.abort(Object.assign(new Error(`${signal} received`), { name: 'AbortError' }));
         return;
       }
       log(
         'warn',
-        `${signal} received again: closing the connection (the server rolls back a running transaction)`,
+        `${signal} received again: terminating the session from a second connection (the server rolls back a running transaction)`,
       );
-      (
-        client as unknown as { connection?: { stream?: { destroy?: () => void } } } | undefined
-      )?.connection?.stream?.destroy?.();
+      stopNow();
     });
     const offWarning = io.onWarning((warning) => {
       log(
@@ -423,6 +480,12 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           state.deferred = [...result.deferred];
           state.journal.upgraded = result.journalUpgraded;
           const changed = result.steps.length > 0 || result.journalUpgraded;
+          if (state.signal !== null) {
+            log(
+              'warn',
+              `${state.signal} came while the last step ran: nothing was left to stop, every step is applied (exit 0)`,
+            );
+          }
           if (!json) {
             io.stdout(
               `${scrub(
@@ -440,6 +503,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           }
           return finish(EXIT_CODE.ok, changed ? 'applied' : 'up-to-date', changed, null);
         } catch (error) {
+          await terminating;
           if (!(error instanceof library.MigrationRunError)) {
             throw error;
           }
@@ -452,6 +516,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
               : {
                   tags: [...error.failedStep.tags],
                   kind: error.failedStep.kind,
+                  failedTag: error.failedStep.failedTag,
                   leftInvalidIndexes: error.leftInvalidIndexes.map((index) => ({ ...index })),
                 };
           const message = debug ? errorText(error, true) : error.message;
@@ -470,6 +535,16 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           );
         }
       }
+      const interrupted = async (): Promise<number> => {
+        await terminating;
+        log('error', `INTERRUPTED by ${state.signal ?? 'a signal'}: the ${command} did not finish (exit 8)`);
+        return finish(
+          EXIT_CODE.interrupted,
+          'interrupted',
+          false,
+          reportError('interrupted', null, `interrupted by ${state.signal ?? 'a signal'}`, undefined),
+        );
+      };
       try {
         if (command === 'plan') {
           const plan = await library.planMigrations(client, {
@@ -478,6 +553,9 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
             ...(values['transaction-per-migration'] === true ? { transactionPerMigration: true } : {}),
             ...(phase === undefined ? {} : { phase: phase as MigrationPhase }),
           });
+          if (state.signal !== null) {
+            return await interrupted();
+          }
           const pending =
             plan.steps.reduce((sum, step) => sum + step.migrations.length, 0) + plan.deferred.length;
           state.plan = plan;
@@ -485,9 +563,13 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           if (!json) {
             io.stdout(`${scrub(library.formatMigrationPlan(plan).join('\n'))}\n`);
           }
-          return values['fail-if-pending'] === true && pending > 0
-            ? finish(EXIT_CODE.findings, 'pending', false, null)
-            : finish(EXIT_CODE.ok, 'planned', false, null);
+          if (values['fail-if-pending'] === true && pending > 0) {
+            return finish(EXIT_CODE.findings, 'pending', false, null);
+          }
+          if (values['fail-if-edited'] === true && plan.edited.length > 0) {
+            return finish(EXIT_CODE.findings, 'edited', false, null);
+          }
+          return finish(EXIT_CODE.ok, 'planned', false, null);
         }
         const drift = await library.detectSchemaDrift(client, {
           migrationsFolder: folder,
@@ -495,6 +577,9 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           ...(values.schema === undefined ? {} : { schema: values.schema }),
           ...(values['ignore-table'] === undefined ? {} : { ignoreTables: values['ignore-table'] }),
         });
+        if (state.signal !== null) {
+          return await interrupted();
+        }
         state.drift = drift;
         if (!json) {
           io.stdout(
@@ -517,6 +602,9 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           ? finish(EXIT_CODE.ok, 'no-drift', false, null)
           : finish(EXIT_CODE.findings, 'drift', false, null);
       } catch (error) {
+        if (state.signal !== null) {
+          return await interrupted();
+        }
         if (!(error instanceof library.MigrationRunError)) {
           throw error;
         }
@@ -544,6 +632,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
     } finally {
       offSignal();
       offWarning();
+      await terminating;
       if (client !== undefined) {
         await closeClient(client);
       }

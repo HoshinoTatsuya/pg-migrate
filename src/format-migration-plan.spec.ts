@@ -22,6 +22,7 @@ const planOf = (
   ],
   deferred: [],
   outOfOrder: [],
+  edited: [],
 });
 
 describe('formatMigrationPlan: statement lines', () => {

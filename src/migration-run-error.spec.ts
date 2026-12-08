@@ -108,7 +108,7 @@ describe('migrationRunError', () => {
     const error = migrationRunError(wrapper, state, undefined);
     expect(error.cause).toBe(step);
     expect(error.message).toBe(wrapper.message);
-    expect(error.failedStep).toEqual({ tags: ['0002_c'], kind: 'no-transaction' });
+    expect(error.failedStep).toEqual({ tags: ['0002_c'], kind: 'no-transaction', failedTag: '0002_c' });
     expect(error.leftInvalidIndexes).toBe(left);
   });
 });

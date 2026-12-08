@@ -1,6 +1,8 @@
 /**
  * A report value with every string passed through the scrubber BEFORE serialisation: a secret containing `"`
  * or `\` is escaped by `JSON.stringify`, and a scrubber run over the serialised text would no longer find it.
+ *
+ * This file is shared verbatim by the packages that ship a CLI (see shared-files.txt).
  */
 export function scrubDeep(value: unknown, scrub: (text: string) => string): unknown {
   if (typeof value === 'string') {

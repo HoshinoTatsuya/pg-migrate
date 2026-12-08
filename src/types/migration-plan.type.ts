@@ -20,4 +20,10 @@ export interface MigrationPlan {
    * is not pending at all (drizzle skips it, `runMigrations` refuses).
    */
   readonly outOfOrder: readonly string[];
+  /**
+   * Migrations the journal counts as applied whose file text is not the one applied (edited after the deploy,
+   * or a folder of another application with the same timestamps): drizzle will not repeat them, the database
+   * matches the previous text, and they are not pending. `runMigrations` only logs them.
+   */
+  readonly edited: readonly string[];
 }

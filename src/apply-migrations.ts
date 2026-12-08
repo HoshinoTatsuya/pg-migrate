@@ -2,6 +2,7 @@ import type { Client } from 'pg';
 
 import { STEP_KIND } from './constants/step-kind.constant';
 import { drizzleMigrate } from './drizzle-migrate';
+import { failedMigrationTag } from './failed-migration-tag';
 import { MigrationStepError } from './migration-step.error';
 import { pendingMigrations } from './pending-migrations';
 import { planSteps } from './plan-steps';
@@ -59,7 +60,7 @@ export async function applyMigrations(
           context.journal,
         );
       } catch (error) {
-        throw new MigrationStepError(tags, step.kind, error);
+        throw new MigrationStepError(tags, step.kind, error, [], failedMigrationTag(step.migrations, error));
       }
     } else {
       try {

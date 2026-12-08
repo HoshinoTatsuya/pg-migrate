@@ -4,6 +4,7 @@ import { appliedByName } from './applied-by-name';
 import { classifyStatementLock } from './classify-statement-lock';
 import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
+import { editedMigrations } from './edited-migrations';
 import { outOfOrderMigrations } from './out-of-order-migrations';
 import { pendingMigrations } from './pending-migrations';
 import { planSteps } from './plan-steps';
@@ -20,7 +21,9 @@ import type { PlanOptions } from './types/plan-options.type';
  * no changes (a 0.45 migrations table under drizzle-orm 1.x is read as its upgrade would name it); the
  * same slicing checks as `runMigrations` (unordered timestamps on 0.45, phase order) refuse. On 1.x
  * `outOfOrder` names the pending migrations older than the last applied one, which `runMigrations` refuses
- * without `allowOutOfOrder`. The basis of a CI "dangerous migration" check.
+ * without `allowOutOfOrder`; `edited` names the applied migrations whose text changed since (or a folder of
+ * another application with the same timestamps): nothing is pending for them, the database matches the old
+ * text. The basis of a CI "dangerous migration" check.
  */
 export async function planMigrations(client: Client, options: PlanOptions): Promise<MigrationPlan> {
   try {
@@ -41,6 +44,7 @@ export async function planMigrations(client: Client, options: PlanOptions): Prom
             (migration) => migration.tag,
           )
         : [];
+    const edited = (await editedMigrations(client, folder, journal)).map((migration) => migration.tag);
     return {
       steps: steps.map((step) => ({
         kind: step.kind,
@@ -56,6 +60,7 @@ export async function planMigrations(client: Client, options: PlanOptions): Prom
       })),
       deferred: deferred.map((migration) => migration.tag),
       outOfOrder,
+      edited,
     };
   } catch (error) {
     throw refusalAsRunError(error);

@@ -6,7 +6,7 @@ import { createScrubber } from '../cli-kit/create-scrubber';
 import { ENV_NAME } from '../cli-kit/env-name.constant';
 import { errorText } from '../cli-kit/error-text';
 import { EXIT_CODE } from '../cli-kit/exit-code.constant';
-import { secretsFromEnv } from '../cli-kit/secrets-from-env';
+import { secretForms } from '../cli-kit/secret-forms';
 import { runPgMigrateCli } from './run-pg-migrate-cli';
 
 /**
@@ -23,7 +23,7 @@ export function pgMigrateMain(): void {
     options: { 'url-env': { type: 'string' } },
   }).values['url-env'];
   const scrub = createScrubber(
-    secretsFromEnv(
+    secretForms(
       process.env,
       ['DATABASE_URL', ...(typeof named === 'string' && ENV_NAME.test(named) ? [named] : [])],
       argv,

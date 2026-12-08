@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -353,11 +354,45 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       expect(result.report.failedStep).toEqual({
         tags: [migrationNames.of('0001_b')],
         kind: 'transaction',
+        failedTag: migrationNames.of('0001_b'),
         leftInvalidIndexes: [],
       });
       expect(result.report.error?.sqlState).toBe('23505');
+      // The 1st is applied and kept: the message does not say "Migrations not applied".
+      expect(result.report.error?.message).toMatch(
+        new RegExp(
+          `^Migration failed; applied by this run before it and kept: ${migrationNames.of('0000_a')}\\. `,
+        ),
+      );
       valid(result.report);
       expect(await journalRows()).toBe(1);
+    });
+
+    it('one transaction for all migrations (the default): the failed one is named among the rolled-back step', async () => {
+      const folder = folderOf([
+        { tag: '0000_a', statements: ['CREATE TABLE a (id integer PRIMARY KEY)'] },
+        { tag: '0001_b', statements: ['CREATE TABLE b (id integer)', 'SELECT 1/0'] },
+        { tag: '0002_c', statements: ['CREATE TABLE c (id integer)'] },
+      ]);
+      const result = await cli.run(['migrate', '--folder', folder, '--lock-key', 'spec', '--json']);
+      expect([result.code, result.report.outcome, result.report.changed, result.report.applied]).toEqual([
+        6,
+        'failed',
+        false,
+        [],
+      ]);
+      expect(result.report.failedStep).toEqual({
+        tags: ['0000_a', '0001_b', '0002_c'].map((tag) => migrationNames.of(tag)),
+        kind: 'transaction',
+        failedTag: migrationNames.of('0001_b'),
+        leftInvalidIndexes: [],
+      });
+      expect(result.report.error?.message).toContain(
+        `migration: ${migrationNames.of('0001_b')} (in one transaction with ${migrationNames.of('0000_a')}, ${migrationNames.of('0002_c')}: all of them rolled back)`,
+      );
+      expect(result.report.error?.message).toMatch(/^Migrations not applied: /);
+      valid(result.report);
+      expect(await journalRows()).toBe(0);
     });
 
     it('a no-transaction step that fails first in its run and leaves an INVALID index: exit 6, changed, the index listed', async () => {
@@ -385,6 +420,7 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       expect(result.report.failedStep).toEqual({
         tags: [migrationNames.of('0001_dup_uidx')],
         kind: 'no-transaction',
+        failedTag: migrationNames.of('0001_dup_uidx'),
         leftInvalidIndexes: [
           expect.objectContaining({ schema: 'public', index: 'dup_k_uidx', table: 'dup' }),
         ],
@@ -471,6 +507,53 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       const aborted = await twice.done;
       expect([aborted.code, aborted.report.outcome, aborted.report.changed]).toEqual([7, 'unknown', null]);
       valid(aborted.report);
+      // At the moment the CLI has exited the server no longer runs the statement: the session was terminated
+      // from a second connection, so the transaction is rolled back and the migration lock is free for a rerun
+      // (closing the socket alone would leave pg_sleep(20) running, the lock held: a rerun would get exit 4).
+      expect(aborted.stderr).toContain('was terminated: its transaction is rolled back');
+      expect(
+        await cli.query(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '%pg_sleep(20)%' AND pid <> pg_backend_pid()",
+        ),
+      ).toEqual([{ n: 0 }]);
+      expect(
+        await cli.query(
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        ),
+      ).toEqual([{ n: 0 }]);
+    });
+
+    it('a signal during the last step: nothing is left to stop, exit 0 with the signal in the report', async () => {
+      const run = cli.start([
+        'migrate',
+        '--folder',
+        folderOf([
+          { tag: '0000_last', statements: ['SELECT pg_sleep(2)', 'CREATE TABLE last_t (id integer)'] },
+        ]),
+        '--lock-key',
+        'spec',
+        '--json',
+      ]);
+      await waitUntil(
+        'the migrator runs pg_sleep',
+        async () =>
+          (
+            await cli.query(
+              "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'pg-migrate' AND query LIKE '%pg_sleep(2)%' AND state = 'active'",
+            )
+          )[0]?.n === 1,
+        20_000,
+      );
+      run.child.kill('SIGINT');
+      const result = await run.done;
+      expect([result.code, result.report.outcome, result.report.signal, result.report.changed]).toEqual([
+        0,
+        'applied',
+        'SIGINT',
+        true,
+      ]);
+      expect(result.stderr).toContain('nothing was left to stop');
+      valid(result.report);
     });
 
     it('SIGTERM while waiting for the lock: exit 8 at once, nothing changed', async () => {
@@ -542,6 +625,38 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       'spec',
       '--json',
     ];
+
+    it.each([
+      [
+        'the password in the URL',
+        () => ({
+          DATABASE_URL: `${state.url.replace(/\/[^/]*$/, '')}/${encodeURIComponent(state.password)}`,
+        }),
+      ],
+      [
+        'the password in PGPASSWORD',
+        () => ({
+          DATABASE_URL: `${state.urlWithoutPassword.replace(/\/[^/]*$/, '')}/${encodeURIComponent(state.password)}`,
+          PGPASSWORD: state.password,
+        }),
+      ],
+    ])(
+      '--log-format json and a server that repeats the password (%s): every line scrubbed before serialising',
+      async (_label, env) => {
+        // The database is named like the password: the server quotes it in "database ... does not exist". The
+        // password has `"` and `\`, which JSON escapes; the harness fails the run if the token survives.
+        const result = await cli.run(
+          ['migrate', '--folder', folderOf(THREE.slice(0, 1)), '--lock-key', 'spec', '--log-format', 'json'],
+          { env: env() },
+        );
+        expect(result.code).toBe(3);
+        const lines = result.stderr
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as { msg: string });
+        expect(lines.some((line) => line.msg.includes('database "***" does not exist'))).toBe(true);
+      },
+    );
 
     it('a wrong password: exit 3, auth, one attempt (not retried)', async () => {
       const wrong = state.url.replace(state.token, 'ffffffffffffffff');
@@ -700,6 +815,46 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       expect(result.report.error?.message).toContain('cannot write there');
     });
 
+    it('--json-file naming an existing directory: exit 2 before connecting, not a lost report at the end', async () => {
+      const dir = join(state.project, 'report-dir');
+      mkdirSync(dir, { recursive: true });
+      const result = await cli.run(
+        ['plan', '--folder', folderOf(THREE.slice(0, 1)), '--json-file', dir, '--json'],
+        { env: { DATABASE_URL: closedPortUrl() } },
+      );
+      expect([result.code, result.report.outcome, result.report.connection]).toEqual([
+        2,
+        'usage-error',
+        null,
+      ]);
+      expect(result.report.error?.message).toContain('is a directory');
+      valid(result.report);
+    });
+
+    it('a password with an unencoded "/" before a port-like part: exit 2, never read as host and port', async () => {
+      const base = new URL(adminUrl as string);
+      const result = await cli.run(
+        ['migrate', '--folder', folderOf(THREE.slice(0, 1)), '--lock-key', 'k', '--json'],
+        {
+          env: {
+            DATABASE_URL: `postgres://${state.role}:5544/${state.token}@${base.hostname}:${base.port || '5432'}/x`,
+          },
+        },
+      );
+      expect([result.code, result.report.outcome, result.report.connection]).toEqual([
+        2,
+        'usage-error',
+        null,
+      ]);
+      expect(result.report.error?.message).toContain('"@" after the host part');
+    });
+
+    it('--help with --json prints the help text (documented: help and version are text only)', async () => {
+      const result = await cli.run(['migrate', '--help', '--json'], { env: {} });
+      expect(result.code).toBe(0);
+      expect(result.stdout).toMatch(/^Usage: pg-migrate migrate /);
+    });
+
     it('text mode: the reason on stderr, nothing on stdout', async () => {
       const result = await cli.run(['migrate', '--folder', '.'], { env: { DATABASE_URL: closedPortUrl() } });
       expect([result.code, result.stdout]).toEqual([2, '']);
@@ -766,6 +921,112 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       const after = await cli.run(['plan', '--folder', folder, '--fail-if-pending', '--json']);
       expect([after.code, after.report.outcome, after.report.pending]).toEqual([0, 'planned', 0]);
     });
+
+    it("applied migrations edited since (or another application's folder with the same timestamps): listed; --fail-if-edited: exit 10", async () => {
+      const applied = [
+        { tag: '0000_a', statements: ['CREATE TABLE a (id integer)'] },
+        { tag: '0001_b', statements: ['CREATE TABLE b (id integer)'] },
+      ];
+      expect((await cli.run(['migrate', '--folder', folderOf(applied), '--lock-key', 'spec'])).code).toBe(0);
+      const other = folderOf([
+        { tag: '0000_a', statements: ['CREATE TABLE a (id integer)'] },
+        { tag: '0001_b', statements: ['CREATE TABLE other_b (id integer)'] },
+      ]);
+      const plan = await cli.run(['plan', '--folder', other, '--fail-if-pending', '--json']);
+      expect([plan.code, plan.report.outcome, plan.report.pending, plan.report.plan?.edited]).toEqual([
+        0,
+        'planned',
+        0,
+        [migrationNames.of('0001_b')],
+      ]);
+      valid(plan.report);
+      const text = await cli.run(['plan', '--folder', other]);
+      expect(text.stdout).toContain(`edited after being applied`);
+      expect(text.stdout).toContain(migrationNames.of('0001_b'));
+      const failing = await cli.run(['plan', '--folder', other, '--fail-if-edited', '--json']);
+      expect([failing.code, failing.report.outcome]).toEqual([10, 'edited']);
+      const clean = await cli.run(['plan', '--folder', folderOf(applied), '--fail-if-edited', '--json']);
+      expect([clean.code, clean.report.plan?.edited]).toEqual([0, []]);
+    });
+
+    it('a signal stops plan at once (read-only): exit 8', async () => {
+      const folder = folderOf(THREE.slice(0, 1));
+      expect((await cli.run(['migrate', '--folder', folder, '--lock-key', 'spec'])).code).toBe(0);
+      // Another session holds the journal table: plan's read waits behind it.
+      let holderDone = false;
+      const holder = cli
+        .query(
+          'BEGIN; LOCK TABLE drizzle.__drizzle_migrations IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(8); COMMIT;',
+        )
+        .then(() => {
+          holderDone = true;
+        });
+      await waitUntil('the holder takes the table lock', async () => {
+        const rows = await cli.query(
+          "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'relation' AND mode = 'AccessExclusiveLock' AND granted AND relation = 'drizzle.__drizzle_migrations'::regclass",
+        );
+        return rows[0]?.n === 1;
+      });
+      const run = cli.start(['plan', '--folder', folder, '--json']);
+      await waitUntil(
+        'plan waits for the journal',
+        async () =>
+          (
+            await cli.query(
+              "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'pg-migrate' AND wait_event_type = 'Lock'",
+            )
+          )[0]?.n === 1,
+        20_000,
+      );
+      run.child.kill('SIGTERM');
+      const result = await run.done;
+      expect([result.code, result.report.outcome, result.report.signal]).toEqual([
+        8,
+        'interrupted',
+        'SIGTERM',
+      ]);
+      // Stopped at once, not after the read: the table lock it waited for is still held.
+      expect(holderDone).toBe(false);
+      valid(result.report);
+      await holder;
+    });
+
+    it('a journal with no entries is refused like an empty folder (exit 5), for plan and migrate alike', async () => {
+      const folder = folderOf([]);
+      for (const args of [
+        ['migrate', '--folder', folder, '--lock-key', 'spec', '--json'],
+        ['plan', '--folder', folder, '--json'],
+      ]) {
+        const result = await cli.run(args);
+        expect([result.code, result.report.outcome, result.report.error?.reason]).toEqual([
+          5,
+          'refused',
+          'folder',
+        ]);
+        expect(result.report.error?.message).toContain('has no migrations');
+        valid(result.report);
+      }
+    });
+  });
+
+  describe('the README shell idiom', () => {
+    it.each(['README.md', 'README.ru.md'])(
+      'the POSIX block of %s captures the exit code under set -e',
+      async (readme) => {
+        const block = /<!-- shell: exit-code -->\n```sh\n([\s\S]*?)```/.exec(
+          readFileSync(join(ROOT, readme), 'utf8'),
+        )?.[1];
+        expect(block).toContain('npx --no-install pg-migrate');
+        const script = `pgm() { "${process.execPath}" "${state.cli}" "$@"; }\n${(block as string).replaceAll('npx --no-install pg-migrate', 'pgm')}`;
+        // DATABASE_URL unset: the CLI exits 2; the idiom must report 2, not 0.
+        const run = spawnSync('sh', ['-c', script], {
+          cwd: state.project,
+          env: { PATH: process.env.PATH ?? '' },
+          encoding: 'utf8',
+        });
+        expect([run.status, run.stdout.trim().split('\n').at(-1)]).toEqual([0, 'pg-migrate exit code: 2']);
+      },
+    );
   });
 
   describe('drift', () => {

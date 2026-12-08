@@ -2,6 +2,7 @@ import type { Client } from 'pg';
 
 import { appliedByName } from './applied-by-name';
 import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { editedByName } from './edited-by-name';
 import { outOfOrderMigrations } from './out-of-order-migrations';
 import { RefusalError } from './refusal.error';
 import type { AppliedByName } from './types/applied-by-name.type';
@@ -49,14 +50,11 @@ export async function refuseOutOfOrder(
         `${again.map((row) => `UPDATE ${table} SET name = '${row.tag}' WHERE id = ${row.id}`).join('; ')}`,
     );
   }
-  const edited = folder.migrations.filter((migration) => {
-    const hash = state.applied.get(migration.tag);
-    return hash !== undefined && hash !== migration.file.hash;
-  });
+  const edited = editedByName(folder, state.applied);
   if (edited.length > 0) {
     log(
       `applied migrations were edited after being applied: ${edited.map((migration) => migration.tag).join(', ')} — ` +
-        'drizzle will not repeat them, the database matches the previous text',
+        'drizzle will not repeat them, the database matches the previous text (plan lists them as edited)',
     );
   }
   const { late, last } = outOfOrderMigrations(folder, state.applied);

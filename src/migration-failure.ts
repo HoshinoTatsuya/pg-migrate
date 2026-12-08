@@ -47,8 +47,12 @@ export function migrationFailure(
   }
   const outside = step !== undefined && step.kind !== STEP_KIND.transaction;
   if (step !== undefined) {
+    const others = step.tags.filter((tag) => tag !== step?.failedTag);
     lines.push(
-      `migration: ${step.tags.join(', ')} (${outside ? 'outside a transaction' : 'in a transaction'})`,
+      step.tags.length > 1
+        ? `migration: ${step.failedTag ?? `one of ${step.tags.join(', ')}`} (in one transaction` +
+            `${step.failedTag === null ? '' : ` with ${others.join(', ')}`}: all of them rolled back)`
+        : `migration: ${step.tags.join(', ')} (${outside ? 'outside a transaction' : 'in a transaction'})`,
     );
   }
   if (extra.code === POSTGRES_ERROR_CODE.LOCK_NOT_AVAILABLE) {

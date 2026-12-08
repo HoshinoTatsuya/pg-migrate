@@ -4,54 +4,36 @@ import { connectionFromEnv } from './connection-from-env';
 import { createScrubber } from './create-scrubber';
 import { errorText } from './error-text';
 import { EXIT_CODE } from './exit-code.constant';
-import { looksLikeConnectionString } from './looks-like-connection-string';
-import { secretsFromEnv } from './secrets-from-env';
-import { secretsOfConnectionString } from './secrets-of-connection-string';
+import { logLine } from './log-line';
 
-/** The shared CLI conventions: test vectors for the scrubber, the connection rules and the classifier. */
+/**
+ * This package's part of cli-kit: the connection rules, the classifier, error text, log lines. The part shared
+ * verbatim with the other packages (scrubber, secret forms, atomic file) is in shared-kit.spec.ts.
+ */
 describe('cli-kit', () => {
   const PASSWORD = "P:/?#[]@!$&'()*+,;=%-0123abcd";
   const URL_ = `postgres://app:${encodeURIComponent(PASSWORD)}@db:5432/app`;
 
-  it('the scrubber removes the password raw, percent-encoded and decoded, and the whole URL', () => {
-    const scrub = createScrubber(secretsFromEnv({ DATABASE_URL: URL_ }, ['DATABASE_URL'], []));
-    for (const form of [PASSWORD, encodeURIComponent(PASSWORD), URL_]) {
-      expect(scrub(`before ${form} after`)).not.toContain('0123abcd');
-    }
-    expect(scrub('nothing secret here')).toBe('nothing secret here');
-  });
-
-  it('secrets of strings that do not parse: no scheme, a bad port, query and DSN passwords, PGPASSWORD', () => {
-    const forms = [
-      'u:Sekr3tToken@h/db',
-      'postgres://u:Sekr3tToken@h:badport/db',
-      'postgres://u@h/db?password=Sekr3tToken',
-      'host=h password=Sekr3tToken',
-    ];
-    for (const form of forms) {
-      // The scheme-less misparse fragment (pg reads `ekr3tToken@h/db` as the database name) cannot be scrubbed:
-      // that is why the CLI refuses a URL without a scheme before the driver sees it.
-      expect(createScrubber(secretsOfConnectionString(form))('x Sekr3tToken y')).toBe('x *** y');
-    }
-    expect(createScrubber(secretsFromEnv({ PGPASSWORD: 'p w' }, [], []))('p%20w and p w')).toBe(
-      '*** and ***',
+  it('a JSON log line is scrubbed BEFORE serialising: the escaped form of a quote or a backslash survives otherwise', () => {
+    const password = 'Ab"Cd\\Ef9x';
+    // A scrubber that knows only the raw form: the line must not depend on the JSON-escaped forms.
+    const scrub = createScrubber([password]);
+    const line = logLine(
+      'json',
+      'pg-migrate',
+      'error',
+      `database "${password}" does not exist`,
+      new Date(0),
+      scrub,
     );
-  });
-
-  it('an empty secret is not a secret (it would match everywhere)', () => {
-    expect(createScrubber(['', 'x'])('a x b')).toBe('a *** b');
-    expect(createScrubber([''])('text')).toBe('text');
-  });
-
-  it('connection strings on the command line are recognised', () => {
-    expect(
-      ['postgres://u:p@h/db', 'host=h password=p', 'x?password=y'].map(looksLikeConnectionString),
-    ).toEqual([true, true, true]);
-    expect(['--folder', './drizzle', 'billing:schema-migrations'].map(looksLikeConnectionString)).toEqual([
-      false,
-      false,
-      false,
-    ]);
+    expect(line).not.toContain('Ef9x');
+    expect(JSON.parse(line)).toEqual({
+      ts: '1970-01-01T00:00:00.000Z',
+      level: 'error',
+      tool: 'pg-migrate',
+      msg: 'database "***" does not exist',
+    });
+    expect(logLine('text', 'pg-migrate', 'info', `x ${password} y`, new Date(0), scrub)).toBe('x *** y');
   });
 
   it.each([
@@ -61,6 +43,7 @@ describe('cli-kit', () => {
     [{ DATABASE_URL: 'mysql://u:p@h/db' }, 'must start with postgres://'],
     [{ DATABASE_URL: 'u:p@h/db' }, 'must start with postgres://'],
     [{ DATABASE_URL: 'postgres://u:p@h:badport/db' }, 'not a valid URL'],
+    [{ DATABASE_URL: 'postgres://u:5544/p@h/db' }, 'after the host part'],
   ])('%p is refused (%s), the value not echoed', (env, message) => {
     let thrown: unknown;
     try {
@@ -70,7 +53,7 @@ describe('cli-kit', () => {
     }
     expect(thrown).toBeInstanceOf(CliUsageError);
     expect((thrown as Error).message).toContain(message);
-    expect((thrown as Error).message).not.toMatch(/:p@|badport/);
+    expect((thrown as Error).message).not.toMatch(/:p@|badport|5544/);
   });
 
   it('the display has host, port, database, user and the source, never the password', () => {
@@ -121,13 +104,6 @@ describe('cli-kit', () => {
     }
     expect((parseError as { input?: string }).input).toContain('Sekr3tToken');
     expect(errorText(parseError, true)).not.toContain('Sekr3tToken');
-  });
-
-  it('a connection string on the command line is a secret even before it is refused', () => {
-    const scrub = createScrubber(secretsFromEnv({}, [], ['migrate', 'postgres://u:Sekr3tToken@h/db']));
-    expect(scrub('unexpected argument "postgres://u:Sekr3tToken@h/db"; Sekr3tToken')).toBe(
-      'unexpected argument "***"; ***',
-    );
   });
 
   it('the exit codes: distinct, below 126, findings is not 1, frozen', () => {

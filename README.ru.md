@@ -207,6 +207,7 @@ drizzle-orm (в devDependencies, чтобы версию закрепил lock-�
 npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending   # exit 10, если что-то не применено
+npx --no-install pg-migrate plan --folder ./drizzle --fail-if-edited    # exit 10, если применённую миграцию изменили
 npx --no-install pg-migrate drift --folder ./drizzle                    # exit 10 при расхождении
 ```
 
@@ -244,7 +245,7 @@ Common:
 Exit codes:
   0 done   2 usage   3 cannot connect   4 lock wait exceeded   5 refused before any change
   6 failed during a migration (state reported)   7 outcome unknown (run `plan` before retrying)
-  8 interrupted (state reported)   10 drift found / pending (plan --fail-if-pending)
+  8 interrupted (state reported)   10 drift found / pending or edited (plan --fail-if-…)
   11 drift could not be determined   1 internal error
 ```
 
@@ -306,40 +307,46 @@ Common:
 |---|---|---|
 | 0 | готово: применено или применять нечего; план построен; расхождений нет | как в отчёте (`changed`) |
 | 1 | внутренняя ошибка (дефект; так же Node.js выходит при падении) | неизвестно |
-| 2 | неверный вызов: флаги, окружение, drizzle-orm нет или другой версии, путь отчёта недоступен для записи | нет (к базе не подключались) |
+| 2 | неверный вызов: флаги, окружение (в том числе адрес с `@` после хоста), drizzle-orm нет или другой версии, путь отчёта недоступен для записи или это каталог | нет (к базе не подключались) |
 | 3 | не подключились за `--connect-timeout-ms` или постоянная ошибка подключения (пароль, нет базы, TLS) | нет |
 | 4 | advisory-лок не получен за `--lock-wait-ms`; повторить позже | нет |
 | 5 | отказ до любых изменений: INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога, лок у другой серверной сессии, … | нет |
 | 6 | упал шаг; применённые до него шаги и упавший шаг — в отчёте | да, как в отчёте |
 | 7 | соединение потеряно во время шага: закоммитился ли он, неизвестно; перед повтором — `pg-migrate plan` | неизвестно |
-| 8 | остановлено SIGINT/SIGTERM между шагами или в ожидании; состояние — в отчёте | как в отчёте |
-| 10 | находки: расхождение схемы или `plan --fail-if-pending` с неприменёнными миграциями | нет |
+| 8 | остановлено SIGINT/SIGTERM: остался неначатый шаг, шло ожидание лока или подключения, шёл `plan`/`drift` (только чтение); состояние — в отчёте | как в отчёте |
+| 10 | находки: расхождение схемы, `plan --fail-if-pending` с неприменёнными миграциями, `plan --fail-if-edited` с изменёнными | нет |
 | 11 | расхождение не удалось определить (снимки не читаются или не воспроизводятся) | нет |
 
 `1` никогда не значит «находки»: при падении Node.js выходит с 1, и проверка, у которой код находок равен коду
 падения, не отличит одно от другого. Конвейер может действовать по коду: 3 и 4 — повтор, 5 — нужна правка, откатывать
-нечего, 6 — посмотреть, что применено, 7 — `plan` перед повтором, 8 — перезапуск.
+нечего, 6 — посмотреть, что применено, 7 — `plan` перед повтором, 8 — перезапуск. Коды 1, 2, 3 и 8 общие для всех
+команд, а каталог, который не читается (нет миграций, журнал без записей, другая линия drizzle), даёт 5 и для `plan`
+и `drift`, как для `migrate`.
 
 **Вывод.** Результат — в stdout (`--format text` или `--format json` / `--json`), строки хода — в stderr
-(`--log-format json` для сборщиков журналов: `{"ts","level","tool","msg"}` в строке). В режиме JSON документ
-печатается на любом пути, включая ошибки вызова; `--json-file PATH` пишет тот же документ атомарно (путь, куда нельзя
-писать, — exit 2 до подключения). У документа `schemaVersion: 1`, его описывает JSON Schema в пакете
+(`--log-format json` для сборщиков журналов: `{"ts","level","tool","msg"}` в строке, каждое сообщение очищается до
+сериализации). В режиме JSON документ печатается на любом пути, включая ошибки вызова (`--help` и `--version`
+печатают текст); `--json-file PATH` пишет тот же документ атомарно (путь, куда нельзя писать, или каталог — exit 2 до
+подключения; если переименование в конце всё же не удалось, об этом говорит stderr, а код выхода остаётся кодом
+запуска). У документа `schemaVersion: 1`, его описывает JSON Schema в пакете
 (`@hoshinotatsuya/pg-migrate/schema/report.v1.json`): `outcome`, `exitCode`, `changed` (`null`, когда неизвестно),
 `connection` (хост, порт, база, пользователь, из какой переменной — никогда не адрес), `drizzle` (версия, линия, из
-проекта или из установки pg-migrate), применённые шаги `applied`, упавший шаг `failedStep` с оставленными
-INVALID-индексами, `signal` и `error` (`reason`, `message`, `sqlState`, `detail`, `hint`). `plan` добавляет
-`pending` и `plan`, `drift` — `drift`. В пределах одной `schemaVersion` поля не удаляются и не меняют тип;
+проекта или из установки pg-migrate), применённые шаги `applied`, упавший шаг `failedStep` (его миграции,
+`failedTag` — какая именно упала, в том числе внутри одной транзакции на несколько миграций, — и оставленные
+INVALID-индексы), `signal` и `error` (`reason`, `message`, `sqlState`, `detail`, `hint`). `plan` добавляет
+`pending` и `plan` (с `outOfOrder` и `edited`), `drift` — `drift`. В пределах одной `schemaVersion` поля не удаляются и не меняют тип;
 незнакомый `outcome` считайте отказом.
 
 **Подключение — только из окружения.** Строка подключения в командной строке видна в списке процессов и в журналах
 CI, поэтому она отклоняется (exit 2) и не печатается. `--url-env NAME` называет переменную (по умолчанию
 `DATABASE_URL`); `--pg-env` берёт `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (`PGHOST` и `PGDATABASE`
 обязательны: иначе node-postgres молча подключился бы к localhost). Не заданная или пустая переменная — exit 2
-(незаданный секрет GitHub раскрывается в пустую строку), как и значение не вида `postgres://`/`postgresql://`: без
-схемы node-postgres читает большую часть пароля как имя базы. Надёжнее всего — адрес без пароля в обычной переменной и
+(незаданный секрет GitHub раскрывается в пустую строку), как и значение не вида `postgres://`/`postgresql://` (без
+схемы node-postgres читает большую часть пароля как имя базы) или с `@` после хоста (незакодированные `/`, `?` или `#`
+в пароле: `postgres://app:5544/xy@db/app` прочитался бы как хост `app` и порт `5544`). Надёжнее всего — адрес без пароля в обычной переменной и
 пароль в `PGPASSWORD` из хранилища секретов: тогда адрес, напечатанный любым другим инструментом, ничего не выдаёт. В
 задании Kubernetes оба — в `env` из `secretKeyRef`, не в `args`. Всё, что печатает CLI (stdout, stderr, файл отчёта),
-проходит один фильтр: он убирает адрес, пароль как есть, закодированный и раскодированный, значения `password=` в
+проходит один фильтр: он убирает адрес, пароль как есть, закодированный, раскодированный и в JSON-экранировании, значения `password=` в
 строке запроса и `PGPASSWORD`; ошибки печатаются по полям, а не как объект, трассировка стека — только с `--debug`.
 Неверный пароль, отсутствующая база и отказ TLS не повторяются (сразу exit 3); недоступный хост повторяется до
 `--connect-timeout-ms` (по умолчанию 60 с). С `sslmode=require` node-postgres 8 проверяет сертификат как
@@ -355,10 +362,14 @@ CI, поэтому она отклоняется (exit 2) и не печатае
 голый `npx pg-migrate` в проекте, где этого пакета нет, спросит у реестра пакет без scope `pg-migrate`, а это другой
 пакет.
 
-**Сигналы.** Первый SIGINT/SIGTERM сразу прекращает ожидание лока или даёт идущему шагу закончиться и не начинает
-следующий (exit 8, применённые шаги — в отчёте). Второй закрывает соединение: сервер откатывает идущую транзакцию, а
-идущий `CREATE INDEX CONCURRENTLY` может оставить INVALID-индекс, на котором следующий запуск откажет с командой
-исправления (exit 7).
+**Сигналы.** В `migrate` первый SIGINT/SIGTERM сразу прекращает ожидание лока или даёт идущему шагу закончиться и не
+начинает следующий (exit 8, применённые шаги — в отчёте); сигнал во время последнего шага останавливать нечего:
+exit 0, а `signal` есть в отчёте. Второй завершает сессию со второго соединения (`pg_terminate_backend`, ожидание
+конца серверного процесса до 5 с) и потом закрывает сокет: сервер откатывает идущую транзакцию и отпускает лок до
+выхода CLI, и повтор не получает exit 4 (одно закрытие сокета ничего не останавливает: сервер заметит обрыв только
+при следующей записи, после конца запроса). Прерванный `CREATE INDEX CONCURRENTLY` оставляет INVALID-индекс, на
+котором следующий запуск откажет с командой исправления (exit 7). Если второе соединение не удалось, stderr говорит,
+что запрос, возможно, ещё идёт. `plan` и `drift` только читают: первый сигнал останавливает их сразу (exit 8).
 
 **GitHub Actions.** Шаг деплоя (отчёт сохраняется артефактом и тогда, когда шаг упал):
 
@@ -412,8 +423,18 @@ jobs:
       - run: npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending
 ```
 
-В POSIX-оболочке код даёт `code=$?` после команды (`set -e` завершит скрипт раньше: `if ! npx …; then code=$?; fi`);
-в PowerShell — `$LASTEXITCODE`; в cmd.exe — `%errorlevel%`, и там присваивание берите в кавычки целиком
+В POSIX-оболочке код читайте через `|| code=$?` (так и `set -e` не завершит скрипт; внутри `if ! npx …; then`
+переменная `$?` — код выражения `!`, то есть всегда 0):
+
+<!-- shell: exit-code -->
+```sh
+set -e
+code=0
+npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations || code=$?
+echo "pg-migrate exit code: $code"
+```
+
+В PowerShell — `$LASTEXITCODE`; в cmd.exe — `%errorlevel%`, и там присваивание берите в кавычки целиком
 (`set "DATABASE_URL=postgres://app@db:5432/app?sslmode=verify-full"`), иначе `&` в строке запроса оборвёт команду.
 Проверено на Linux и macOS, в плоском `node_modules` и в установке pnpm; оболочки Windows и сигналы там, а также Yarn
 PnP не проверялись.
@@ -639,7 +660,10 @@ ALTER TABLE items DROP COLUMN legacy_status
 ссылается, останавливает запись в неё; `PARTITION OF` — ACCESS EXCLUSIVE на родительской таблице; новый объект, который
 так на таблицы не ссылается, — «no blocking lock»; незнакомое — «not classified», а не «безопасно»), отложенные
 contract-миграции и, на drizzle-orm 1.x, `outOfOrder`: ожидающие миграции старше последней применённой, на которых
-`runMigrations` без `allowOutOfOrder` отказывает. Только чтение таблицы миграций (таблица 0.45 под 1.x читается так,
+`runMigrations` без `allowOutOfOrder` отказывает, и `edited`: миграции, которые журнал считает применёнными, а текст их
+файла с тех пор изменился (или каталог чужого приложения с теми же отметками времени) — drizzle их не повторяет, база
+соответствует старому тексту, `runMigrations` только пишет о них строку, а `pg-migrate plan --fail-if-edited` на них
+падает. Только чтение таблицы миграций (таблица 0.45 под 1.x читается так,
 как её назвало бы обновление), без лока. `formatMigrationPlan` печатает оператор без строк заголовка и комментариев
 перед ним: заголовок виден как вид шага. Для трёх миграций — таблица, индекс с `-- pg-migrate:no-transaction` и
 бэкфилл с `-- pg-migrate:batched batch=5000 pause=20` (вывод `src/statement-lock.db.spec.ts`, drizzle-orm 0.45,
@@ -749,15 +773,17 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 | Класс | Когда | Поля |
 |---|---|---|
-| `MigrationRunError` | любой отказ `runMigrations`; отказы проверок `planMigrations` и `detectSchemaDrift` | `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`, `interrupted`, `connection-lost`), `reason` (`REFUSAL_REASON` отказа или `null`), `applied` (шаги этого запуска, завершённые до отказа), `journalUpgraded`, `failedStep` (`tags`, `kind`), `leftInvalidIndexes`, `lostConnection`, `cause` (исходная ошибка: `MigrationStepError` шага, ошибка драйвера, причина сигнала) |
+| `MigrationRunError` | любой отказ `runMigrations`; отказы проверок `planMigrations` и `detectSchemaDrift` | `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`, `interrupted`, `connection-lost`), `reason` (`REFUSAL_REASON` отказа или `null`), `applied` (шаги этого запуска, завершённые до отказа), `journalUpgraded`, `failedStep` (`tags`, `kind`, `failedTag`), `leftInvalidIndexes`, `lostConnection`, `cause` (исходная ошибка: `MigrationStepError` шага, ошибка драйвера, причина сигнала) |
 | `MigrationStepError` | `cause` у `MigrationRunError`, когда упал шаг (в транзакции, вне её или порционный) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
 | `MultiSchemaMigrationError` | упала одна или несколько схем `runMigrationsForSchemas` | `reports` (`error` каждой упавшей схемы — `MigrationRunError`) |
 
 Исход определяет этап, на котором был запуск, а не текст: отказ до первого шага — `refused` (из каталога ничего не
 применено), та же проверка после шага — `failed` с перечнем шагов, потеря соединения во время шага — `unknown` (шаг
 мог закоммититься, а мог и нет). `REFUSAL_REASON`: `options`, `folder`, `invalid-index`, `skipped`, `out-of-order`,
-`journal-rows`, `lock-held-elsewhere`, `hook-transaction`, `phase`, `snapshot`, `nothing-applied`. Текст ошибки — тот
-же, что был всегда.
+`journal-rows`, `lock-held-elsewhere`, `hook-transaction`, `phase`, `snapshot`, `nothing-applied` (`folder` — это и
+каталог без миграций, и журнал 0.x без записей: «применять нечего» из чужого каталога читалось бы как успех). Текст
+ошибки — тот же, что был всегда; если до отказа запуск успел применить шаги, он начинается с `Migration failed;
+applied by this run before it and kept: …` вместо `Migrations not applied: …`.
 
 Константы (заморожены глубоко): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_OUTCOME`,
 `MIGRATION_PHASE`, `NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `REFUSAL_REASON`, `STEP_KIND`,

@@ -440,8 +440,9 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
       };
       folder = writeMigrations([TABLE, broken, COLUMN]);
       const client = await connect();
+      // The table before it is applied and kept: the message names it instead of "Migrations not applied".
       await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toThrow(
-        'Migrations not applied',
+        /^Migration failed; applied by this run before it and kept: \S+\. relation "missing" does not exist/,
       );
       expect(await journalRows(client)).toHaveLength(1);
       const note = await client.query(

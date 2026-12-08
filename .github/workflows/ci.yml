@@ -68,6 +68,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run test:consumers
 
+  cli-kit:
+    # Part of src/cli-kit (shared-files.txt: the secret scrubber, the connection-string checks, the atomic report
+    # file) is copied verbatim between the packages that ship a command-line tool. The job clones the other
+    # repository and fails if it cannot: a comparison that silently did not happen would read as "identical".
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: git clone --depth 1 https://github.com/HoshinoTatsuya/project-scope.git "${RUNNER_TEMP}/project-scope"
+      - run: scripts/check-cli-kit-copy.sh "${RUNNER_TEMP}/project-scope"
+
   repro:
     # repro/: every deploy failure of the README reproduced against drizzle-orm 0.45.4 and 1.0.0-rc.6 (and
     # drizzle-kit migrate 0.31.11 and 1.0.0-rc.6) next to pg-migrate built from this commit (PostgreSQL 17.11

@@ -1,0 +1,14 @@
+# The files of src/cli-kit shared VERBATIM by the packages that ship a CLI (pg-migrate, project-scope): the
+# secret scrubbing, the connection-string checks and the atomic report file. scripts/check-cli-kit-copy.sh
+# compares this list and every file in it with the other repository's copy; the rest of the folder is each
+# package's own.
+atomic-file.type.ts
+cli-usage.error.ts
+create-scrubber.ts
+looks-like-connection-string.ts
+open-atomic-file.ts
+postgres-url-problem.ts
+scrub-deep.ts
+secret-forms.ts
+shared-files.txt
+shared-kit.spec.ts

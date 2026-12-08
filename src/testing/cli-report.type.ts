@@ -11,9 +11,11 @@ export interface CliReport {
   readonly failedStep: {
     tags: string[];
     kind: string;
+    failedTag: string | null;
     leftInvalidIndexes: Array<{ schema: string; index: string; table: string }>;
   } | null;
   readonly pending: number | null;
+  readonly plan: { edited: string[] } | null;
   readonly drift: ReadonlyArray<{ kind: string; object: string }> | null;
   readonly signal: string | null;
   readonly error: {

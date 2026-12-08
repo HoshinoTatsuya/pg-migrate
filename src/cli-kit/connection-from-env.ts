@@ -1,7 +1,7 @@
 import type { CliConnection } from './cli-connection.type';
 import { CliUsageError } from './cli-usage.error';
 import { ENV_NAME } from './env-name.constant';
-import { POSTGRES_URL_SCHEME } from './postgres-url-scheme.constant';
+import { postgresUrlProblem } from './postgres-url-problem';
 
 /**
  * The connection of a CLI run, from the environment only (never from an argument: arguments are visible in the
@@ -10,8 +10,8 @@ import { POSTGRES_URL_SCHEME } from './postgres-url-scheme.constant';
  *
  * Refused with `CliUsageError` and without echoing the value: a variable that is unset or empty (an unset
  * GitHub secret expands to an empty string; pg would fall back to localhost and the OS user), a scheme other
- * than `postgres://`/`postgresql://`, a URL that does not parse (an unencoded `/ ? #` in the password), and in
- * `pgEnv` mode a missing `PGHOST` or `PGDATABASE`.
+ * than `postgres://`/`postgresql://`, a URL that does not parse or has an `@` after the host part (an unencoded
+ * `/ ? #` in the password: `postgresUrlProblem`), and in `pgEnv` mode a missing `PGHOST` or `PGDATABASE`.
  */
 export function connectionFromEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -55,18 +55,11 @@ export function connectionFromEnv(
       `${name} is empty (an unset secret in GitHub Actions expands to an empty string)`,
     );
   }
-  if (!POSTGRES_URL_SCHEME.test(value)) {
-    throw new CliUsageError(`${name} must start with postgres:// or postgresql://`);
+  const problem = postgresUrlProblem(name, value);
+  if (problem !== null) {
+    throw new CliUsageError(problem);
   }
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    // The parse error is not shown: Node.js keeps the input on it.
-    throw new CliUsageError(
-      `${name} is not a valid URL; percent-encode reserved characters of the password (encodeURIComponent)`,
-    );
-  }
+  const url = new URL(value);
   const query = url.searchParams;
   const decode = (text: string): string => {
     try {

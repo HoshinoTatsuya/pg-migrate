@@ -55,7 +55,15 @@ export function migrationRunError(
   } else {
     outcome = MIGRATION_OUTCOME.failed;
   }
-  const message = error instanceof Error ? error.message : valueText(error);
+  const notApplied = 'Migrations not applied: ';
+  const text = error instanceof Error ? error.message : valueText(error);
+  // "Migrations not applied" is true of the failed step only: the steps this run finished before it stay.
+  const message =
+    progress.applied.length > 0 && text.startsWith(notApplied)
+      ? `Migration failed; applied by this run before it and kept: ${progress.applied
+          .flatMap((step) => step.tags)
+          .join(', ')}. ${text.slice(notApplied.length)}`
+      : text;
   return new MigrationRunError(
     message,
     {
@@ -63,7 +71,7 @@ export function migrationRunError(
       reason: refusal?.reason ?? null,
       applied: [...progress.applied],
       journalUpgraded: progress.journalUpgraded,
-      failedStep: step === undefined ? null : { tags: step.tags, kind: step.kind },
+      failedStep: step === undefined ? null : { tags: step.tags, kind: step.kind, failedTag: step.failedTag },
       leftInvalidIndexes: step?.leftInvalidIndexes ?? [],
       lostConnection: progress.lost ?? null,
     },

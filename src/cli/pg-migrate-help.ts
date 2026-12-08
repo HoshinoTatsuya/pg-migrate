@@ -68,6 +68,8 @@ export function pgMigrateHelp(command: string | undefined): string {
       '  --transaction-per-migration          the steps as migrate would cut them with this flag',
       '  --phase expand|contract              the steps of this phase',
       '  --fail-if-pending                    exit 10 when a migration is pending',
+      '  --fail-if-edited                     exit 10 when an applied migration was edited since',
+      "                                       (or the folder is another application's)",
       '',
       ...connection,
       '',
@@ -111,7 +113,7 @@ export function pgMigrateHelp(command: string | undefined): string {
     'Exit codes:',
     '  0 done   2 usage   3 cannot connect   4 lock wait exceeded   5 refused before any change',
     '  6 failed during a migration (state reported)   7 outcome unknown (run `plan` before retrying)',
-    '  8 interrupted (state reported)   10 drift found / pending (plan --fail-if-pending)',
+    '  8 interrupted (state reported)   10 drift found / pending or edited (plan --fail-if-…)',
     '  11 drift could not be determined   1 internal error',
     '',
   ].join('\n');

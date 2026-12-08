@@ -31,7 +31,8 @@ a **patch** bump never does. Every breaking release has a "Migration" subsection
   - The drizzle-orm check: the CLI compares the project's drizzle-orm (`--project-dir`) with the one pg-migrate
     loads and refuses a mismatch (exit 2, both versions and paths) before loading the library.
   - Signals: the first SIGINT/SIGTERM stops the lock wait at once or lets the running step finish and starts no other
-    (exit 8); a second one closes the connection (exit 7).
+    (exit 8; during the last step: exit 0, the signal reported); a second one terminates the session from a second
+    connection and closes it (exit 7). `plan` and `drift` stop at the first (exit 8).
   - `examples/ci/`: a GitHub Actions deploy step and a pull-request check (migrate, drift, plan), quoted in the
     READMEs and checked against the CLI's flags.
 - `MigrationRunError`: every failure of `runMigrations` (and the refusals of `planMigrations` and
@@ -43,6 +44,16 @@ a **patch** bump never does. Every breaking release has a "Migration" subsection
 - `MigrationReport.journalUpgraded`: a drizzle-orm 0.45 migrations table upgraded in place is a change even when no
   migration was pending.
 - `connectWithRetry(…, { retryable })`: a failure the predicate calls permanent stops at once.
+- `plan --fail-if-edited` (exit 10) and `MigrationPlan.edited`: the migrations the journal counts as applied whose
+  file text changed since, or a folder of another application with the same timestamps. drizzle does not repeat
+  them and nothing is pending for them, so `plan` answered "nothing to apply" and a CI check could not fail on it;
+  `runMigrations` still only logs them. One rule decides both (`editedMigrations`).
+- `FailedStep.failedTag` (`MigrationRunError.failedStep`, the report's `failedStep`): which migration of the step
+  failed. In one transaction for several migrations (the default) `tags` lists all of them and did not say which
+  one failed; drizzle's `DrizzleQueryError.query` names the statement, and the statement belongs to one migration.
+- `scripts/check-cli-kit-copy.sh` and a CI job: the files of `src/cli-kit/shared-files.txt` (the secret forms and
+  the scrubber, the connection-string checks, the atomic report file) must be identical to the other CLI package's
+  copy. The two copies had drifted, and each leak below was closed in one copy only.
 
 ### Changed
 
@@ -55,6 +66,34 @@ a **patch** bump never does. Every breaking release has a "Migration" subsection
 
 ### Fixed
 
+Found by an adversarial review of the CLI before release; each has a spec that spawns the built CLI.
+
+- `--log-format json` printed the password when the server repeated it (a database named like the password) and it
+  contained `"` or `\`: the line was scrubbed after `JSON.stringify`, which escapes those characters. Messages are
+  now scrubbed before they are serialised, and the scrubber also knows the JSON-escaped forms.
+- The scrubber did not know the half-decoded form node-postgres gives a database name read from the URL path
+  (`decodeURI`: reserved characters stay encoded), which the server repeats in "database … does not exist"; the
+  password leaked in text and JSON alike when it had reserved characters.
+- A second SIGINT/SIGTERM only closed the socket. The server notices that on its next write, so a long statement ran
+  to its end after the CLI exited, holding its locks and the migration lock, and a rerun got exit 4. The session is
+  now terminated from a second connection first (`pg_terminate_backend` with a 5 s wait): the transaction is rolled
+  back and the lock freed before the CLI exits; if that connection fails, stderr says the statement may still run.
+- A signal during `plan` or `drift` was ignored (exit 0 after the work); they only read and now stop at once (exit
+  8). A signal during the last step of `migrate` is exit 0 with `signal` in the report (nothing is left to stop):
+  documented, the README promised exit 8.
+- `--json-file` naming an existing directory was accepted and the report silently not written at the end (exit 0).
+  It is exit 2 before connecting; a rename that still fails at the end is an error line on stderr. The temporary
+  file is opened with `wx` and a random name (it followed a planted symlink).
+- A URL whose password has an unencoded `/`, `?` or `#` before an `@` (`postgres://app:5544/xy@db/app`) parses as
+  host `app`, port `5544`: it is exit 2 now, like an unparsable URL. A `user:password@host` argument without a scheme
+  is refused as a connection string on the command line.
+- A drizzle-kit 0.x journal with no entries was "up to date" (exit 0); it is refused like an empty folder (exit 5,
+  reason `folder`), for `migrate`, `plan` and `drift`.
+- A failure after applied steps began with "Migrations not applied:"; it now begins with "Migration failed; applied
+  by this run before it and kept: …".
+- The README's POSIX idiom `if ! npx …; then code=$?; fi` always gave 0 (`$?` of the `!`): it is `|| code=$?`, run by
+  a spec under `set -e`. The README also says that `--help` and `--version` print text with `--json`, that drift
+  shares the codes 1, 2, 3, 5 and 8, and what a second signal does.
 - The README and `examples/deploy-options.ts` caught `MigrationStepError` on the error `runMigrations` throws. That
   branch never ran: a step failure was always wrapped in a plain `Error` with the step error as its `cause`. The
   example now catches `MigrationRunError` and reads `outcome`, `failedStep` and `applied`.

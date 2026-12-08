@@ -209,6 +209,7 @@ drizzle-orm (as a devDependency, so the lockfile pins it) and run the installed 
 npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending   # exit 10 when something is pending
+npx --no-install pg-migrate plan --folder ./drizzle --fail-if-edited    # exit 10 when an applied migration changed
 npx --no-install pg-migrate drift --folder ./drizzle                    # exit 10 on drift
 ```
 
@@ -246,7 +247,7 @@ Common:
 Exit codes:
   0 done   2 usage   3 cannot connect   4 lock wait exceeded   5 refused before any change
   6 failed during a migration (state reported)   7 outcome unknown (run `plan` before retrying)
-  8 interrupted (state reported)   10 drift found / pending (plan --fail-if-pending)
+  8 interrupted (state reported)   10 drift found / pending or edited (plan --fail-if-…)
   11 drift could not be determined   1 internal error
 ```
 
@@ -308,40 +309,46 @@ and a script run during the same rolling deploy still exclude each other. Not in
 |---|---|---|
 | 0 | done: applied, or nothing pending; plan built; no drift | as reported (`changed`) |
 | 1 | internal error (a bug; also Node.js's own code for a crash) | unknown |
-| 2 | usage: flags, environment, drizzle-orm missing or of another version, unwritable report path | no (the database was not contacted) |
+| 2 | usage: flags, environment (also a URL with an `@` after the host part), drizzle-orm missing or of another version, a report path that cannot be written or is a directory | no (the database was not contacted) |
 | 3 | cannot connect within `--connect-timeout-ms`, or a permanent connect error (password, missing database, TLS) | no |
 | 4 | the advisory lock was not obtained within `--lock-wait-ms`; retry later | no |
 | 5 | refused before any change: INVALID index, skipped or out-of-order migration, folder layout, lock held by another backend, … | no |
 | 6 | a step failed; the steps applied before it and the failed step are reported | yes, as reported |
 | 7 | the connection was lost while a step ran: whether it committed is unknown; run `pg-migrate plan` before retrying | unknown |
-| 8 | stopped by SIGINT/SIGTERM between steps or while waiting; the state is reported | as reported |
-| 10 | findings: drift found, or `plan --fail-if-pending` with pending migrations | no |
+| 8 | stopped by SIGINT/SIGTERM: a step left unstarted, the lock wait, the connection, or `plan`/`drift` (read-only); the state is reported | as reported |
+| 10 | findings: drift found, `plan --fail-if-pending` with pending migrations, `plan --fail-if-edited` with edited ones | no |
 | 11 | drift could not be determined (snapshots that cannot be read or replayed) | no |
 
 `1` is never "findings": Node.js exits with 1 on a crash, and a check whose findings code is the crash code cannot
 tell the two apart. A pipeline can act per code: 3 and 4 retry, 5 needs a fix and has nothing to undo, 6 needs a
-look at what is applied, 7 needs `plan` before a retry, 8 reruns.
+look at what is applied, 7 needs `plan` before a retry, 8 reruns. Every command shares 1, 2, 3 and 8, and a folder
+that cannot be read (no migrations, a journal with no entries, the other drizzle line) is 5 for `plan` and `drift`
+as for `migrate`.
 
 **Output.** The result goes to stdout (`--format text`, or `--format json` / `--json`), progress lines to stderr
-(`--log-format json` for log shippers: `{"ts","level","tool","msg"}` per line). In JSON mode the document is printed
-on every path, usage errors included; `--json-file PATH` writes the same document atomically (an unwritable path is
-exit 2 before connecting). The document has `schemaVersion: 1` and is described by the JSON Schema shipped in the
+(`--log-format json` for log shippers: `{"ts","level","tool","msg"}` per line, each message scrubbed before it is
+serialised). In JSON mode the document is printed on every path, usage errors included (`--help` and `--version`
+print text); `--json-file PATH` writes the same document atomically (a path that cannot be written, or is a
+directory, is exit 2 before connecting; should the final rename still fail, stderr says so and the exit code stays
+the run's). The document has `schemaVersion: 1` and is described by the JSON Schema shipped in the
 package (`@hoshinotatsuya/pg-migrate/schema/report.v1.json`): `outcome`, `exitCode`, `changed` (`null` when unknown),
 `connection` (host, port, database, user, the variable it came from — never the URL), `drizzle` (version, line, from
-the project or from pg-migrate's install), `applied` steps, `failedStep` with the INVALID indexes it left, `signal`,
-and `error` (`reason`, `message`, `sqlState`, `detail`, `hint`). `plan` adds `pending` and `plan`, `drift` adds
-`drift`. Within a `schemaVersion` fields are not removed or retyped; treat an unknown `outcome` as a failure.
+the project or from pg-migrate's install), `applied` steps, `failedStep` (its migrations, `failedTag` — the one that
+failed, also inside one transaction of several — and the INVALID indexes it left), `signal`,
+and `error` (`reason`, `message`, `sqlState`, `detail`, `hint`). `plan` adds `pending` and `plan` (with
+`outOfOrder` and `edited`), `drift` adds `drift`. Within a `schemaVersion` fields are not removed or retyped; treat an unknown `outcome` as a failure.
 
 **The connection comes from the environment only.** A connection string on the command line is visible in the
 process list and CI logs, so it is refused (exit 2) and never echoed. `--url-env NAME` names the variable (default
 `DATABASE_URL`); `--pg-env` uses `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (`PGHOST` and `PGDATABASE`
 must be set: node-postgres would silently fall back to localhost). An unset or empty variable is exit 2 (an unset
-GitHub secret expands to an empty string), and so is a value that is not a `postgres://`/`postgresql://` URL: without
-a scheme node-postgres reads most of the password as the database name. The safest form is a URL without the password
+GitHub secret expands to an empty string), and so is a value that is not a `postgres://`/`postgresql://` URL (without
+a scheme node-postgres reads most of the password as the database name) or has an `@` after the host part (an
+unencoded `/`, `?` or `#` in the password: `postgres://app:5544/xy@db/app` would be host `app`, port `5544`). The safest form is a URL without the password
 in a plain variable and the password in `PGPASSWORD` from a secret store: a URL printed by any other tool then leaks
 nothing. In a Kubernetes job put both in `env` from a `secretKeyRef`, not in `args`. Everything the CLI prints (stdout,
-stderr, the report file) passes one scrubber that removes the URL, the password raw, percent-encoded and decoded,
-`password=` query values and `PGPASSWORD`; errors are printed by their fields, never as inspected objects, and stack
+stderr, the report file) passes one scrubber that removes the URL, the password raw, percent-encoded, decoded and
+JSON-escaped, `password=` query values and `PGPASSWORD`; errors are printed by their fields, never as inspected objects, and stack
 traces only with `--debug`. A wrong password, a missing database and a TLS failure are not retried (exit 3 at once);
 an unreachable host is retried until `--connect-timeout-ms` (default 60 s). With `sslmode=require` node-postgres 8
 verifies the certificate as `verify-full` does; its multi-line warning becomes one stderr line.
@@ -356,10 +363,15 @@ that owns the migrations or pass `--project-dir`. Keep `--no-install` (or the sc
 a project that does not have this package asks the registry for the unscoped package `pg-migrate`, which is not this
 one.
 
-**Signals.** The first SIGINT/SIGTERM stops the lock wait at once, or lets the running step finish and starts no
-other (exit 8, the applied steps reported). A second one closes the connection: the server rolls back a running
-transaction, and a running `CREATE INDEX CONCURRENTLY` may leave an INVALID index that the next run refuses with the
-fix (exit 7).
+**Signals.** In `migrate` the first SIGINT/SIGTERM stops the lock wait at once, or lets the running step finish and
+starts no other (exit 8, the applied steps reported); a signal during the last step leaves nothing to stop: exit 0,
+with `signal` in the report. A second one terminates the session from a second connection (`pg_terminate_backend`,
+waiting up to 5 s for the backend to end) and then closes the socket: the server rolls back a running transaction
+and frees the lock before the CLI exits, so a rerun is not refused with exit 4 (closing the socket alone stops
+nothing: the server notices only when it next writes, after the statement). A terminated `CREATE INDEX
+CONCURRENTLY` leaves an INVALID index that the next run refuses with the fix (exit 7). If the second connection
+fails, stderr says the statement may still be running. `plan` and `drift` only read: the first signal stops them
+(exit 8).
 
 **GitHub Actions.** A deploy step (the report is kept as an artifact even when the step fails):
 
@@ -413,8 +425,18 @@ jobs:
       - run: npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending
 ```
 
-In a POSIX shell, `code=$?` after the command gives the code (`set -e` ends the script first: use
-`if ! npx …; then code=$?; fi`); in PowerShell, `$LASTEXITCODE`; in cmd.exe, `%errorlevel%`, and quote the whole
+In a POSIX shell, read the code with `|| code=$?` (it also keeps `set -e` from ending the script; inside
+`if ! npx …; then` the `$?` is that of the `!`, always 0):
+
+<!-- shell: exit-code -->
+```sh
+set -e
+code=0
+npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations || code=$?
+echo "pg-migrate exit code: $code"
+```
+
+In PowerShell, `$LASTEXITCODE`; in cmd.exe, `%errorlevel%`, and quote the whole
 assignment there (`set "DATABASE_URL=postgres://app@db:5432/app?sslmode=verify-full"`) or `&` in the query string
 ends the command. Tested on Linux and macOS, in a flat `node_modules` and in a pnpm install; Windows shells and signals and Yarn PnP are
 not tested.
@@ -640,7 +662,9 @@ EXCLUSIVE; `ALTER TABLE` — ACCESS EXCLUSIVE; a new table with a foreign key �
 table, blocks its writes; `PARTITION OF` — ACCESS EXCLUSIVE on the parent; a new object that names no table this way —
 no blocking lock; unknown — "not classified", never "safe"), deferred contract migrations and, on drizzle-orm 1.x,
 `outOfOrder`: pending migrations older than the last applied one, which `runMigrations` refuses without
-`allowOutOfOrder`. Reads the migrations table only (a 0.45 table under 1.x is read as its upgrade would name it),
+`allowOutOfOrder`, and `edited`: migrations the journal counts as applied whose file text changed since (or a folder
+of another application with the same timestamps) — drizzle does not repeat them, the database matches the old text,
+`runMigrations` only logs them, and `pg-migrate plan --fail-if-edited` fails on them. Reads the migrations table only (a 0.45 table under 1.x is read as its upgrade would name it),
 takes no lock. `formatMigrationPlan` prints a statement without the header lines and comments before it: the header
 is shown as the step kind. For three migrations, a table, an index with `-- pg-migrate:no-transaction` and a backfill
 with `-- pg-migrate:batched batch=5000 pause=20` (output of `src/statement-lock.db.spec.ts`, drizzle-orm 0.45,
@@ -750,7 +774,7 @@ Error messages are in English; match on classes and fields, not on the text.
 
 | Class | When | Fields |
 |---|---|---|
-| `MigrationRunError` | every failure of `runMigrations`; the refusals of `planMigrations` and `detectSchemaDrift` | `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`, `interrupted`, `connection-lost`), `reason` (`REFUSAL_REASON` of a refusal, or `null`), `applied` (steps of this run finished before the failure), `journalUpgraded`, `failedStep` (`tags`, `kind`), `leftInvalidIndexes`, `lostConnection`, `cause` (the original failure: the `MigrationStepError` of a step, a driver error, the signal's reason) |
+| `MigrationRunError` | every failure of `runMigrations`; the refusals of `planMigrations` and `detectSchemaDrift` | `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`, `interrupted`, `connection-lost`), `reason` (`REFUSAL_REASON` of a refusal, or `null`), `applied` (steps of this run finished before the failure), `journalUpgraded`, `failedStep` (`tags`, `kind`, `failedTag`), `leftInvalidIndexes`, `lostConnection`, `cause` (the original failure: the `MigrationStepError` of a step, a driver error, the signal's reason) |
 | `MigrationStepError` | the `cause` of a `MigrationRunError` when a step failed (transactional, non-transactional or batched) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
 | `MultiSchemaMigrationError` | one or more schemas of `runMigrationsForSchemas` failed | `reports` (each failed schema's `error` is a `MigrationRunError`) |
 
@@ -758,7 +782,10 @@ The outcome is decided by the stage the run was in, not by the text: a refusal b
 (nothing of the folder applied), the same check after a step is `failed` with the steps listed, a connection lost
 while a step runs is `unknown` (that step may or may not have committed). `REFUSAL_REASON`: `options`, `folder`,
 `invalid-index`, `skipped`, `out-of-order`, `journal-rows`, `lock-held-elsewhere`, `hook-transaction`, `phase`,
-`snapshot`, `nothing-applied`. The message is the text the run always gave.
+`snapshot`, `nothing-applied` (`folder` also covers a folder with no migrations and a 0.x journal with no entries:
+"nothing to apply" from the wrong folder would read as success). The message is the text the run always gave; when
+steps of the run were applied before a failure it starts with `Migration failed; applied by this run before it and
+kept: …` instead of `Migrations not applied: …`.
 
 Constants (deep-frozen): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_OUTCOME`,
 `MIGRATION_PHASE`, `NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `REFUSAL_REASON`, `STEP_KIND`,
