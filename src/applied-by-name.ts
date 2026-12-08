@@ -1,7 +1,8 @@
 import type { Client } from 'pg';
-
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { matchLegacyRows } from './match-legacy-rows';
 import { readJournalRows } from './read-journal-rows';
+import { RefusalError } from './refusal.error';
 import type { AppliedByName } from './types/applied-by-name.type';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
@@ -32,7 +33,8 @@ export async function appliedByName(
   }
   const { matched, unmatched } = matchLegacyRows(rows.rows, folder.migrations);
   if (unmatched.length > 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.journalRows,
       `the migrations table ${rows.qualified} is in the drizzle-orm 0.45 shape (no name column), and ${unmatched.length} ` +
         `of its rows (ids: ${unmatched.join(', ')}) match no migration of ${folder.path} by timestamp or hash: drizzle-orm 1.x ` +
         'refuses to upgrade such a table as well. Usually the table is shared with another service (give each its own ' +

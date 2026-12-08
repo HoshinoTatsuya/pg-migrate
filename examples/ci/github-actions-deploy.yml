@@ -1,0 +1,17 @@
+# The deploy step: pg-migrate is a devDependency (pinned by the lockfile), so npx runs the installed copy and
+# never downloads. The URL has no password; the password comes from a secret in PGPASSWORD.
+- uses: actions/setup-node@v4
+  with: { node-version: 24 }
+- run: npm ci
+- name: Migrate database
+  run: >-
+    npx --no-install pg-migrate migrate
+    --folder ./drizzle
+    --lock-key myapp:schema-migrations
+    --json-file pg-migrate-report.json
+  env:
+    DATABASE_URL: ${{ vars.DATABASE_URL_NO_PASSWORD }} # postgres://app_migrator@db.example:5432/app?sslmode=verify-full
+    PGPASSWORD: ${{ secrets.MIGRATOR_PASSWORD }}
+- uses: actions/upload-artifact@v4
+  if: always()
+  with: { name: pg-migrate-report, path: pg-migrate-report.json }

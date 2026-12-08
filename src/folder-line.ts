@@ -2,6 +2,8 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 import type { DrizzleLine } from './types/drizzle-line.type';
 
 /**
@@ -12,14 +14,15 @@ import type { DrizzleLine } from './types/drizzle-line.type';
  */
 export function folderLine(migrationsFolder: string): DrizzleLine {
   if (!existsSync(migrationsFolder)) {
-    throw new Error(`migrations folder ${migrationsFolder} does not exist`);
+    throw new RefusalError(REFUSAL_REASON.folder, `migrations folder ${migrationsFolder} does not exist`);
   }
   const journal = existsSync(join(migrationsFolder, 'meta', '_journal.json'));
   const folders = readdirSync(migrationsFolder).filter((name) =>
     existsSync(join(migrationsFolder, name, 'migration.sql')),
   );
   if (journal && folders.length > 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.folder,
       `migrations folder ${migrationsFolder} has both layouts: meta/_journal.json (drizzle-kit 0.x) and ` +
         `${folders.length} migration folder(s) of drizzle-kit 1.x (${folders.slice(0, 3).join(', ')}). drizzle-orm 0.45 ` +
         'reads only the journal and drizzle-orm 1.x refuses the journal: finish the conversion with drizzle-kit up ' +
@@ -32,7 +35,8 @@ export function folderLine(migrationsFolder: string): DrizzleLine {
   if (folders.length > 0) {
     return DRIZZLE_LINE.v1;
   }
-  throw new Error(
+  throw new RefusalError(
+    REFUSAL_REASON.folder,
     `migrations folder ${migrationsFolder} has no migrations: neither meta/_journal.json (drizzle-kit 0.x) nor ` +
       '<timestamp>_<name>/migration.sql folders (drizzle-kit 1.x). Is migrationsFolder the drizzle-kit `out` folder?',
   );

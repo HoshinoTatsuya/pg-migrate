@@ -1,0 +1,164 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/HoshinoTatsuya/pg-migrate/schema/pg-migrate-report.v1.schema.json",
+  "title": "pg-migrate CLI report, schemaVersion 1",
+  "description": "The JSON document of `pg-migrate migrate|plan|drift --format json` and `--json-file`. Consumers ignore unknown fields; within schemaVersion 1 fields are never removed or retyped; enums may grow, and an unknown outcome is a failure.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "tool",
+    "toolVersion",
+    "command",
+    "outcome",
+    "exitCode",
+    "changed",
+    "startedAt",
+    "durationMs",
+    "connection",
+    "drizzle",
+    "folder",
+    "signal",
+    "error"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "tool": { "const": "pg-migrate" },
+    "toolVersion": { "type": "string" },
+    "command": { "enum": ["migrate", "plan", "drift", null] },
+    "outcome": {
+      "type": "string",
+      "description": "migrate: applied, up-to-date, refused, lock-wait-exceeded, failed, unknown, interrupted; plan: planned, pending; drift: no-drift, drift, undetermined; any command: usage-error, connect-failed, internal-error"
+    },
+    "exitCode": { "type": "integer", "minimum": 0, "maximum": 125 },
+    "changed": { "type": ["boolean", "null"] },
+    "startedAt": { "type": "string" },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "connection": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["host", "port", "database", "user", "source"],
+          "properties": {
+            "host": { "type": "string" },
+            "port": { "type": "integer" },
+            "database": { "type": "string" },
+            "user": { "type": "string" },
+            "source": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "drizzle": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["version", "line", "from"],
+          "properties": {
+            "version": { "type": "string" },
+            "line": { "enum": ["0.45", "1"] },
+            "from": { "enum": ["project", "pg-migrate"] }
+          }
+        }
+      ]
+    },
+    "folder": { "type": ["string", "null"] },
+    "journal": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["schema", "table", "upgraded"],
+          "properties": {
+            "schema": { "type": "string" },
+            "table": { "type": "string" },
+            "upgraded": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "lockKey": { "type": ["string", "null"] },
+    "lockKeyHash": { "type": ["string", "null"] },
+    "applied": { "type": "array", "items": { "$ref": "#/definitions/step" } },
+    "deferred": { "type": "array", "items": { "type": "string" } },
+    "failedStep": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["tags", "kind", "leftInvalidIndexes"],
+          "properties": {
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "kind": { "$ref": "#/definitions/kind" },
+            "leftInvalidIndexes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["schema", "index", "table"],
+                "properties": {
+                  "schema": { "type": "string" },
+                  "index": { "type": "string" },
+                  "table": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pending": { "type": ["integer", "null"], "minimum": 0 },
+    "plan": { "type": ["object", "null"] },
+    "drift": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "object"],
+            "properties": {
+              "kind": { "type": "string" },
+              "object": { "type": "string" },
+              "expected": { "type": "string" },
+              "actual": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "signal": { "type": ["string", "null"] },
+    "error": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["code", "reason", "message", "sqlState", "detail", "hint"],
+          "properties": {
+            "code": { "type": "string" },
+            "reason": { "type": ["string", "null"] },
+            "message": { "type": "string" },
+            "sqlState": { "type": ["string", "null"] },
+            "detail": { "type": ["string", "null"] },
+            "hint": { "type": ["string", "null"] }
+          }
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "kind": { "enum": ["transaction", "no-transaction", "batched"] },
+    "step": {
+      "type": "object",
+      "required": ["tags", "kind", "durationMs"],
+      "properties": {
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "kind": { "$ref": "#/definitions/kind" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "rows": { "type": "integer", "minimum": 0 },
+        "batches": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

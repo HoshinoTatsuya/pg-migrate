@@ -1,6 +1,8 @@
 import type { Client } from 'pg';
 
 import { LOCK_KEY_SQL, type LockKeyHash } from './constants/lock-key-hash.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 
 /**
  * THIS session must hold the migration lock. Behind a pooler in transaction mode
@@ -35,7 +37,8 @@ export async function refuseLockHeldElsewhere(
   const holders = rows[0]?.holders ?? [];
   if (me === undefined || !holders.includes(me)) {
     const elsewhere = holders.filter((pid) => pid !== me);
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.lockHeldElsewhere,
       `Migrations not applied: migration lock "${lockKey}" is taken, but not by this session (backend pid ${me ?? '?'}` +
         `${elsewhere.length > 0 ? `; held by backend pid ${elsewhere.join(', ')}` : ''}) — the connection goes through ` +
         'a pooler in transaction mode (PgBouncer, Odyssey, Supavisor on its transaction port), and queries land on different ' +

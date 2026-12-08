@@ -10,9 +10,16 @@
 который оставил упавший `CREATE INDEX CONCURRENTLY` (повтор с `IF NOT EXISTS` проходит, ничего не построив); pg-migrate выполняет тот же каталог drizzle-kit под advisory-локом и
 `lock_timeout` и отказывает на INVALID-индексе до любых изменений.
 
+Из командной строки (CI, задание Kubernetes, release-фаза), адрес подключения — в `DATABASE_URL`:
+
 ```sh
-pnpm add @hoshinotatsuya/pg-migrate drizzle-orm pg
+npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 ```
+
+Код выхода говорит, что произошло (0 — готово, 3 — нет подключения, 4 — не дождались лока, 5 — отказ до любых
+изменений, 6 — упало, применённые шаги перечислены, 7 — исход неизвестен, …), а `--json-file` пишет отчёт JSON с
+версией ([Командная строка](#командная-строка)). Или из кода:
 
 <!-- example: examples/deploy-step.ts -->
 ```ts
@@ -101,11 +108,15 @@ pg-migrate — исполнитель для готового каталога d
   [`detectSchemaDrift`](#detectschemadriftclient--migrationsfolder-schema-ignoretables-migrationsschema-migrationstable-)).
 - Те же миграции по схеме на арендатора
   ([`runMigrationsForSchemas`](#runmigrationsforschemasclient--schemas-continueonerror-migrateoptions-)).
+- Инструмент командной строки `pg-migrate migrate|plan|drift`: подключение только из окружения, свой код выхода на
+  каждый исход, отчёт JSON со схемой JSON Schema в пакете, готовый шаг GitHub Actions
+  ([Командная строка](#командная-строка)).
 
 ## Содержание
 
 - [Отказы деплоя по одному](#отказы-деплоя-по-одному)
 - [Требования](#требования)
+- [Командная строка](#командная-строка)
 - [Быстрый старт](#быстрый-старт)
 - [API](#api)
 - [Гарантии и пределы](#гарантии-и-пределы)
@@ -186,6 +197,226 @@ created_at`), так что откат приложения продолжает
 **drizzle-orm 1.x — релиз-кандидат** (`latest` в npm всё ещё 0.45). Поддержка 1.x проверена на 1.0.0-rc.6;
 внутренности, на которые она опирается (`migrate` из `drizzle-orm/pg-core`, форма таблицы миграций), могут ещё
 измениться до 1.0.
+
+## Командная строка
+
+В пакете есть bin `pg-migrate` поверх той же библиотеки: скрипт деплоя писать не нужно. Поставьте его рядом с
+drizzle-orm (в devDependencies, чтобы версию закрепил lock-файл) и запускайте установленную копию:
+
+```sh
+npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
+npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending   # exit 10, если что-то не применено
+npx --no-install pg-migrate drift --folder ./drizzle                    # exit 10 при расхождении
+```
+
+<!-- cli-help: pg-migrate --help -->
+```text
+Usage: pg-migrate <command> [options]
+
+Runs a drizzle-kit migrations folder with drizzle's own migrator, under an advisory lock
+and lock_timeout, refusing INVALID indexes and skipped or out-of-order migrations before
+any change.
+
+Commands:
+  migrate   apply pending migrations
+  plan      show what migrate would run and the lock each statement takes (read-only)
+  drift     compare the database with the drizzle-kit snapshots of the applied migrations
+
+Connection (never on the command line):
+  --url-env NAME             env var with the connection URL (default: DATABASE_URL);
+                             a URL without password plus PGPASSWORD also works
+  --pg-env                   use PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE instead
+  --connect-timeout-ms N     keep retrying until N ms (default: 60000)
+
+Common:
+  --folder DIR               the drizzle-kit output folder (required)
+  --migrations-schema NAME   journal schema (default: drizzle)
+  --migrations-table NAME    journal table (default: __drizzle_migrations)
+  --project-dir DIR          where drizzle-orm is resolved from (default: current directory)
+  --format text|json         result on stdout (default: text); --json is short for --format json
+  --json-file PATH           also write the JSON report to PATH
+  --log-format text|json     progress lines on stderr (default: text)
+  --debug                    stack traces in error output (secrets still removed)
+  -h, --help                 this text; `pg-migrate <command> --help` for the command's options
+  -v, --version              versions of pg-migrate, drizzle-orm (and where from), Node.js
+
+Exit codes:
+  0 done   2 usage   3 cannot connect   4 lock wait exceeded   5 refused before any change
+  6 failed during a migration (state reported)   7 outcome unknown (run `plan` before retrying)
+  8 interrupted (state reported)   10 drift found / pending (plan --fail-if-pending)
+  11 drift could not be determined   1 internal error
+```
+
+<!-- cli-help: pg-migrate migrate --help -->
+```text
+Usage: pg-migrate migrate --folder DIR --lock-key KEY [options]
+
+Applies pending migrations under the advisory lock.
+
+  --lock-key KEY                       advisory lock key, one per application sharing the
+                                       database (required; use the key of your current
+                                       deploy script when switching to the CLI)
+  --lock-key-hash hashtext|int8        (default: hashtext)
+  --lock-wait-ms N                     ceiling on waiting for the lock (default: 900000)
+  --lock-poll-ms N                     (default: 2000)
+  --lock-timeout-ms N                  lock_timeout of migration statements (default: 5000)
+  --no-transaction-lock-timeout-ms N   lock_timeout of no-transaction steps (default: 600000)
+  --lock-timeout-attempts N            attempts of a step refused by lock_timeout (55P03),
+                                       the first included (default: 1 = no retry)
+  --lock-timeout-backoff-ms N          first pause between attempts, doubled each time,
+                                       with jitter (default: 0)
+  --statement-timeout-ms N             statement_timeout for the run (default: not set)
+  --idle-in-transaction-timeout-ms N   (default: not set)
+  --schema NAME                        schema checked for INVALID indexes (default: public)
+  --invalid-index-schema NAME          one more schema to check (repeatable)
+  --ignore-invalid-index SCHEMA.INDEX  an INVALID index that does not refuse (repeatable)
+  --cleanup-invalid-indexes            drop INVALID indexes a failed no-transaction step left
+  --transaction-per-migration          one transaction per migration
+  --phase expand|contract              expand/contract phases (default: phases ignored)
+  --allow-out-of-order                 drizzle-orm 1.x: apply a migration older than the last
+                                       applied one instead of refusing
+  --slow-migration-ms N                warn about steps slower than N ms (default: 60000)
+
+Connection (never on the command line):
+  --url-env NAME             env var with the connection URL (default: DATABASE_URL);
+                             a URL without password plus PGPASSWORD also works
+  --pg-env                   use PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE instead
+  --connect-timeout-ms N     keep retrying until N ms (default: 60000)
+
+Common:
+  --folder DIR               the drizzle-kit output folder (required)
+  --migrations-schema NAME   journal schema (default: drizzle)
+  --migrations-table NAME    journal table (default: __drizzle_migrations)
+  --project-dir DIR          where drizzle-orm is resolved from (default: current directory)
+  --format text|json         result on stdout (default: text); --json is short for --format json
+  --json-file PATH           also write the JSON report to PATH
+  --log-format text|json     progress lines on stderr (default: text)
+  --debug                    stack traces in error output (secrets still removed)
+```
+
+`--lock-key` обязателен, как и в библиотеке: при переходе со скрипта деплоя возьмите тот ключ, что был в скрипте, —
+тогда запуск CLI и запуск скрипта в одной постепенной выкатке по-прежнему исключают друг друга. В CLI нет (только в
+библиотеке): хуков `beforeMigrate`/`afterMigrate`, `runMigrationsForSchemas`, своего `log`.
+
+**Коды выхода** (`EXIT_CODE`, экспортируется):
+
+<!-- exit-codes -->
+| Код | Что значит | Изменено ли что-то? |
+|---|---|---|
+| 0 | готово: применено или применять нечего; план построен; расхождений нет | как в отчёте (`changed`) |
+| 1 | внутренняя ошибка (дефект; так же Node.js выходит при падении) | неизвестно |
+| 2 | неверный вызов: флаги, окружение, drizzle-orm нет или другой версии, путь отчёта недоступен для записи | нет (к базе не подключались) |
+| 3 | не подключились за `--connect-timeout-ms` или постоянная ошибка подключения (пароль, нет базы, TLS) | нет |
+| 4 | advisory-лок не получен за `--lock-wait-ms`; повторить позже | нет |
+| 5 | отказ до любых изменений: INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога, лок у другой серверной сессии, … | нет |
+| 6 | упал шаг; применённые до него шаги и упавший шаг — в отчёте | да, как в отчёте |
+| 7 | соединение потеряно во время шага: закоммитился ли он, неизвестно; перед повтором — `pg-migrate plan` | неизвестно |
+| 8 | остановлено SIGINT/SIGTERM между шагами или в ожидании; состояние — в отчёте | как в отчёте |
+| 10 | находки: расхождение схемы или `plan --fail-if-pending` с неприменёнными миграциями | нет |
+| 11 | расхождение не удалось определить (снимки не читаются или не воспроизводятся) | нет |
+
+`1` никогда не значит «находки»: при падении Node.js выходит с 1, и проверка, у которой код находок равен коду
+падения, не отличит одно от другого. Конвейер может действовать по коду: 3 и 4 — повтор, 5 — нужна правка, откатывать
+нечего, 6 — посмотреть, что применено, 7 — `plan` перед повтором, 8 — перезапуск.
+
+**Вывод.** Результат — в stdout (`--format text` или `--format json` / `--json`), строки хода — в stderr
+(`--log-format json` для сборщиков журналов: `{"ts","level","tool","msg"}` в строке). В режиме JSON документ
+печатается на любом пути, включая ошибки вызова; `--json-file PATH` пишет тот же документ атомарно (путь, куда нельзя
+писать, — exit 2 до подключения). У документа `schemaVersion: 1`, его описывает JSON Schema в пакете
+(`@hoshinotatsuya/pg-migrate/schema/report.v1.json`): `outcome`, `exitCode`, `changed` (`null`, когда неизвестно),
+`connection` (хост, порт, база, пользователь, из какой переменной — никогда не адрес), `drizzle` (версия, линия, из
+проекта или из установки pg-migrate), применённые шаги `applied`, упавший шаг `failedStep` с оставленными
+INVALID-индексами, `signal` и `error` (`reason`, `message`, `sqlState`, `detail`, `hint`). `plan` добавляет
+`pending` и `plan`, `drift` — `drift`. В пределах одной `schemaVersion` поля не удаляются и не меняют тип;
+незнакомый `outcome` считайте отказом.
+
+**Подключение — только из окружения.** Строка подключения в командной строке видна в списке процессов и в журналах
+CI, поэтому она отклоняется (exit 2) и не печатается. `--url-env NAME` называет переменную (по умолчанию
+`DATABASE_URL`); `--pg-env` берёт `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` (`PGHOST` и `PGDATABASE`
+обязательны: иначе node-postgres молча подключился бы к localhost). Не заданная или пустая переменная — exit 2
+(незаданный секрет GitHub раскрывается в пустую строку), как и значение не вида `postgres://`/`postgresql://`: без
+схемы node-postgres читает большую часть пароля как имя базы. Надёжнее всего — адрес без пароля в обычной переменной и
+пароль в `PGPASSWORD` из хранилища секретов: тогда адрес, напечатанный любым другим инструментом, ничего не выдаёт. В
+задании Kubernetes оба — в `env` из `secretKeyRef`, не в `args`. Всё, что печатает CLI (stdout, stderr, файл отчёта),
+проходит один фильтр: он убирает адрес, пароль как есть, закодированный и раскодированный, значения `password=` в
+строке запроса и `PGPASSWORD`; ошибки печатаются по полям, а не как объект, трассировка стека — только с `--debug`.
+Неверный пароль, отсутствующая база и отказ TLS не повторяются (сразу exit 3); недоступный хост повторяется до
+`--connect-timeout-ms` (по умолчанию 60 с). С `sslmode=require` node-postgres 8 проверяет сертификат как
+`verify-full`; его многострочное предупреждение становится одной строкой в stderr.
+
+**drizzle-orm под npx.** Мигратор — drizzle, поэтому CLI работает только с тем drizzle-orm, что у проекта: он находит
+копию проекта (от `--project-dir`, по умолчанию текущий каталог) и копию, которую грузит сам pg-migrate, и отказывает
+(exit 2, с обеими версиями и путями), если они разные. Установленный в проект, он видит одну и ту же.
+`npx @hoshinotatsuya/pg-migrate@<версия>` из кэша npx (pg-migrate в проекте нет) грузит drizzle-orm из кэша и получит
+отказ, если у проекта другая версия; там используйте `npx -p drizzle-orm@<ваша версия> -p
+@hoshinotatsuya/pg-migrate@<версия> pg-migrate …`, а лучше поставьте его в проект. В монорепозитории запускайте из
+пакета, которому принадлежат миграции, или передайте `--project-dir`. Оставляйте `--no-install` (или имя со scope):
+голый `npx pg-migrate` в проекте, где этого пакета нет, спросит у реестра пакет без scope `pg-migrate`, а это другой
+пакет.
+
+**Сигналы.** Первый SIGINT/SIGTERM сразу прекращает ожидание лока или даёт идущему шагу закончиться и не начинает
+следующий (exit 8, применённые шаги — в отчёте). Второй закрывает соединение: сервер откатывает идущую транзакцию, а
+идущий `CREATE INDEX CONCURRENTLY` может оставить INVALID-индекс, на котором следующий запуск откажет с командой
+исправления (exit 7).
+
+**GitHub Actions.** Шаг деплоя (отчёт сохраняется артефактом и тогда, когда шаг упал):
+
+<!-- example: examples/ci/github-actions-deploy.yml -->
+```yaml
+# The deploy step: pg-migrate is a devDependency (pinned by the lockfile), so npx runs the installed copy and
+# never downloads. The URL has no password; the password comes from a secret in PGPASSWORD.
+- uses: actions/setup-node@v4
+  with: { node-version: 24 }
+- run: npm ci
+- name: Migrate database
+  run: >-
+    npx --no-install pg-migrate migrate
+    --folder ./drizzle
+    --lock-key myapp:schema-migrations
+    --json-file pg-migrate-report.json
+  env:
+    DATABASE_URL: ${{ vars.DATABASE_URL_NO_PASSWORD }} # postgres://app_migrator@db.example:5432/app?sslmode=verify-full
+    PGPASSWORD: ${{ secrets.MIGRATOR_PASSWORD }}
+- uses: actions/upload-artifact@v4
+  if: always()
+  with: { name: pg-migrate-report, path: pg-migrate-report.json }
+```
+
+Проверка pull request на чистой базе:
+
+<!-- example: examples/ci/github-actions-pull-request.yml -->
+```yaml
+# A pull-request check: the migrations apply to a fresh database, the schema matches the drizzle-kit snapshots,
+# and a second plan has nothing pending.
+jobs:
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: ci-only }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+      PGPASSWORD: ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
+      - run: npx --no-install pg-migrate drift --folder ./drizzle
+      - run: npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending
+```
+
+В POSIX-оболочке код даёт `code=$?` после команды (`set -e` завершит скрипт раньше: `if ! npx …; then code=$?; fi`);
+в PowerShell — `$LASTEXITCODE`; в cmd.exe — `%errorlevel%`, и там присваивание берите в кавычки целиком
+(`set "DATABASE_URL=postgres://app@db:5432/app?sslmode=verify-full"`), иначе `&` в строке запроса оборвёт команду.
+Проверено на Linux и macOS, в плоском `node_modules` и в установке pnpm; оболочки Windows и сигналы там, а также Yarn
+PnP не проверялись.
 
 ## Быстрый старт
 
@@ -301,9 +532,10 @@ INVALID-индексах и на миграциях, которые drizzle пр
 ```ts
 import {
   LOCK_KEY_HASH,
+  MIGRATION_OUTCOME,
   MIGRATION_PHASE,
   type MigrationPhase,
-  MigrationStepError,
+  MigrationRunError,
   runMigrations,
 } from '@hoshinotatsuya/pg-migrate';
 import type { Client } from 'pg';
@@ -328,9 +560,13 @@ export async function migratePhase(client: Client, migrationsFolder: string, pha
       },
     });
   } catch (error) {
-    if (error instanceof MigrationStepError) {
-      // error.tags — the migration(s) of the failed step, error.kind — STEP_KIND, and
-      // error.leftInvalidIndexes — INVALID indexes the step left behind.
+    if (error instanceof MigrationRunError) {
+      // error.outcome — MIGRATION_OUTCOME (refused, lock-wait-exceeded, failed, unknown, interrupted,
+      // connection-lost), error.reason — REFUSAL_REASON of a refusal, error.applied — the steps this run applied
+      // before it stopped, error.failedStep and error.leftInvalidIndexes — the step that failed and what it left.
+      if (error.outcome === MIGRATION_OUTCOME.unknown) {
+        console.log(`check what is recorded before retrying: ${error.failedStep?.tags.join(', ')}`);
+      }
     }
     throw error;
   }
@@ -489,11 +725,14 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 }
 ```
 
-### `connectWithRetry(config, deadlineMs, intervalMs, log, { signal? })` → `Promise<pg.Client>`
+### `connectWithRetry(config, deadlineMs, intervalMs, log, { signal?, retryable? })` → `Promise<pg.Client>`
 
 Подключение с повторами до `deadlineMs` (база может ещё подниматься). Каждая попытка ограничена остатком времени
 (хост, молча роняющий пакеты, иначе держал бы одну попытку до таймаута TCP ОС), попытка при остатке меньше
-`MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS` (1 с) не начинается, `signal` прерывает и паузу, и идущую попытку. У
+`MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS` (1 с) не начинается, `signal` прерывает и паузу, и идущую попытку.
+`retryable(error)`, вернувший false, останавливает сразу (неверный пароль через минуту вернее не станет; по умолчанию
+повторяется всё); выброшенная ошибка хранит последнюю ошибку драйвера в `cause`, и её `code` отличает закрытый порт от
+неверного входа. У
 возвращённого клиента стоит обработчик `'error'`: разрыв сервером пишется в журнал, а не роняет процесс.
 
 ### Строительные блоки
@@ -510,14 +749,21 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 
 | Класс | Когда | Поля |
 |---|---|---|
-| `MigrationStepError` | упал шаг (в транзакции, вне её или порционный) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
-| `MultiSchemaMigrationError` | упала одна или несколько схем `runMigrationsForSchemas` | `reports` |
-| `Error` | потолок ожидания лока, INVALID-индекс, пропущенная или неупорядоченная миграция, раскладка каталога другой линии drizzle, строки таблицы миграций, которым нельзя дать имя, неверный заголовок или опция, лок держит не эта сессия, хук оставил транзакцию — по возможности до любых изменений | текст с причиной и командой исправления |
+| `MigrationRunError` | любой отказ `runMigrations`; отказы проверок `planMigrations` и `detectSchemaDrift` | `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`, `interrupted`, `connection-lost`), `reason` (`REFUSAL_REASON` отказа или `null`), `applied` (шаги этого запуска, завершённые до отказа), `journalUpgraded`, `failedStep` (`tags`, `kind`), `leftInvalidIndexes`, `lostConnection`, `cause` (исходная ошибка: `MigrationStepError` шага, ошибка драйвера, причина сигнала) |
+| `MigrationStepError` | `cause` у `MigrationRunError`, когда упал шаг (в транзакции, вне её или порционный) | `tags`, `kind` (`STEP_KIND`), `leftInvalidIndexes`, `cause` |
+| `MultiSchemaMigrationError` | упала одна или несколько схем `runMigrationsForSchemas` | `reports` (`error` каждой упавшей схемы — `MigrationRunError`) |
 
-Константы (заморожены глубоко): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_PHASE`,
-`NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `STEP_KIND`, `TIMER_LIMIT`. Типы: `MigrateOptions`,
-`MigrationReport`, `StepReport`, `StepKind`, `MigrationPhase`, `MigrationPlan`, `PlanOptions`, `StatementLock`,
-`SchemaDrift`, `DriftOptions`, `MultiSchemaOptions`, `SchemaRunReport`, `InvalidIndex`, `LockKeyHash`.
+Исход определяет этап, на котором был запуск, а не текст: отказ до первого шага — `refused` (из каталога ничего не
+применено), та же проверка после шага — `failed` с перечнем шагов, потеря соединения во время шага — `unknown` (шаг
+мог закоммититься, а мог и нет). `REFUSAL_REASON`: `options`, `folder`, `invalid-index`, `skipped`, `out-of-order`,
+`journal-rows`, `lock-held-elsewhere`, `hook-transaction`, `phase`, `snapshot`, `nothing-applied`. Текст ошибки — тот
+же, что был всегда.
+
+Константы (заморожены глубоко): `MIGRATE_DEFAULTS`, `LOCK_KEY_HASH`, `MIGRATION_DIRECTIVE`, `MIGRATION_OUTCOME`,
+`MIGRATION_PHASE`, `NO_TRANSACTION_MARKER`, `POSTGRES_ERROR_CODE`, `POSTGRES_LIMIT`, `REFUSAL_REASON`, `STEP_KIND`,
+`TIMER_LIMIT`, `EXIT_CODE` (коды выхода CLI). Типы: `MigrateOptions`, `MigrationReport`, `StepReport`, `StepKind`,
+`MigrationPhase`, `MigrationPlan`, `PlanOptions`, `StatementLock`, `SchemaDrift`, `DriftOptions`, `MultiSchemaOptions`,
+`SchemaRunReport`, `InvalidIndex`, `LockKeyHash`, `MigrationOutcome`, `RefusalReason`, `FailedStep`.
 
 ## Гарантии и пределы
 
@@ -552,7 +798,9 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 - поддержка drizzle-orm 1.x проверена на 1.0.0-rc.6, релиз-кандидате;
 - пакет молодой: публичный с ноября 2026 года, до 1.0 (минорный релиз может ломать API, см. журнал изменений), один
   мейнтейнер. Закрепляйте версию;
-- ключи `hashtext` — 32 бита: на базе, которую делят много приложений, лучше `lockKeyHash: 'int8'`.
+- ключи `hashtext` — 32 бита: на базе, которую делят много приложений, лучше `lockKeyHash: 'int8'`;
+- CLI проверен на Linux и macOS, в плоском `node_modules` и в установке pnpm; оболочки Windows и сигналы там, а также
+  Yarn PnP не проверялись. drizzle-orm и `pg` ему всё равно нужны: мигратор — drizzle.
 
 ## Поведение при отказе
 
@@ -588,7 +836,11 @@ sh repro/run.sh      # the deploy failures, before and after (repro/README.md)
 снимков drizzle-kit 1.x для сверки схемы сравнивается сущность за сущностью с восстановлением самого drizzle-kit
 1.0.0-rc.6 на сгенерированном каталоге (`test-fixtures/drizzle-kit-1/evolve`, его пишет `evolve.generate.mjs`).
 `test:consumers` ставит собранный пакет в проекты с разными настройками модулей и проводит через его точку входа
-настоящую миграцию и сверку схемы.
+настоящую миграцию и сверку схемы, а CLI — через `npx --no-install pg-migrate`. Спеки CLI
+(`src/cli/pg-migrate-cli.db.spec.ts`, обе линии) ставят собранный `dist/` в одноразовый проект и запускают его
+дочерним процессом против Postgres под ролью, в пароле которой есть зарезервированные символы URL: каждый запуск
+проверяет, что пароля нет ни в одном выводе и ни в одном файле отчёта, а каждый документ JSON сверяется со схемой из
+пакета.
 
 ## Лицензия
 

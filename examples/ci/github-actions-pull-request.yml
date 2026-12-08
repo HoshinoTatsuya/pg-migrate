@@ -1,0 +1,23 @@
+# A pull-request check: the migrations apply to a fresh database, the schema matches the drizzle-kit snapshots,
+# and a second plan has nothing pending.
+jobs:
+  migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: ci-only }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+      PGPASSWORD: ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
+      - run: npx --no-install pg-migrate drift --folder ./drizzle
+      - run: npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending

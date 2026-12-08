@@ -46,6 +46,7 @@ export async function applyMigrations(
   const reports: StepReport[] = [];
   for (const step of steps) {
     context.signal?.throwIfAborted();
+    context.onStepStart?.();
     const tags = step.migrations.map((migration) => migration.tag);
     const started = performance.now();
     let batched: { rows: number; batches: number } | undefined;
@@ -74,7 +75,9 @@ export async function applyMigrations(
       }
     }
     const durationMs = performance.now() - started;
-    reports.push({ tags, kind: step.kind, durationMs, ...batched });
+    const report: StepReport = { tags, kind: step.kind, durationMs, ...batched };
+    reports.push(report);
+    context.onStep?.(report);
     context.log(
       `applied: ${tags.join(', ')} (${step.kind}) in ${Math.round(durationMs)} ms` +
         (batched === undefined ? '' : `, batches ${batched.batches}, rows ${batched.rows}`),

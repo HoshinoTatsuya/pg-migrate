@@ -3,6 +3,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import * as pgCore from 'drizzle-orm/pg-core';
 
 import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 import type { DrizzleAdapter } from './types/drizzle-adapter.type';
 
 /**
@@ -62,7 +64,8 @@ export function drizzleAdapter(): DrizzleAdapter {
       },
     };
   }
-  throw new Error(
+  throw new RefusalError(
+    REFUSAL_REASON.folder,
     'the installed drizzle-orm has neither migrate() in drizzle-orm/pg-core (1.x) nor PgDialect#migrate (0.45); ' +
       'supported: drizzle-orm >=0.45.2 <0.46 or >=1.0.0-rc.6 <2',
   );

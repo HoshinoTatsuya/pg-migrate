@@ -46,6 +46,12 @@ if [[ -n "${SHIPPED_EXTRA}" ]]; then
 elif [[ $'\n'"${LISTING}"$'\n' != *$'\npackage/dist/index.js\n'* ]]; then
   echo "tarball: no dist/index.js"
   failures=$((failures + 1))
+elif [[ $'\n'"${LISTING}"$'\n' != *$'\npackage/dist/cli/pg-migrate.js\n'* ]]; then
+  echo "tarball: no dist/cli/pg-migrate.js (the bin)"
+  failures=$((failures + 1))
+elif [[ $'\n'"${LISTING}"$'\n' != *$'\npackage/schema/pg-migrate-report.v1.schema.json\n'* ]]; then
+  echo "tarball: no schema/pg-migrate-report.v1.schema.json"
+  failures=$((failures + 1))
 else
   echo "tarball: $(printf '%s\n' "${LISTING}" | wc -l | tr -d ' ') files, dist and docs only"
 fi
@@ -134,6 +140,38 @@ const { Client } = (await import('pg')).default;
 ${RUNTIME_BODY}
 "
 
+# The CLI through the project's own bin link (npx --no-install never downloads): migrate, drift and plan on a fresh
+# database, each with its exit code and the outcome of its JSON report.
+cli_case() {
+  local label="$1" dir="$2" folder="$3"
+  local db="cli_${label//[^a-z0-9]/_}"
+  (cd "${dir}" && DB="${db}" node -e '
+    const { Client } = require("pg");
+    (async () => { const c = new Client({ connectionString: process.env.PG_TEST_URL }); await c.connect();
+      await c.query(`DROP DATABASE IF EXISTS ${process.env.DB}`); await c.query(`CREATE DATABASE ${process.env.DB}`); await c.end(); })()
+      .catch((error) => { console.error(error.message); process.exit(1); });') || { echo "${label}: cli database not created"; failures=$((failures + 1)); return; }
+  local url="${PG_TEST_URL%/*}/${db}"
+  local step expected code outcome
+  for step in "migrate:0:applied" "drift:0:no-drift" "plan:0:planned"; do
+    IFS=: read -r command expected outcome <<<"${step}"
+    local extra=()
+    if [[ "${command}" == migrate ]]; then extra=(--lock-key consumer); fi
+    if [[ "${command}" == plan ]]; then extra=(--fail-if-pending); fi
+    if (cd "${dir}" && DATABASE_URL="${url}" npx --no-install pg-migrate "${command}" --folder "${folder}" ${extra[@]+"${extra[@]}"} --json \
+      >"${dir}/cli-${command}.json" 2>"${dir}/cli-${command}.log"); then code=0; else code=$?; fi
+    if [[ "${code}" == "${expected}" ]] && grep -q "\"outcome\": \"${outcome}\"" "${dir}/cli-${command}.json"; then
+      echo "${label}: cli ${command} green (exit ${code}, ${outcome})"
+    else
+      echo "${label}: cli ${command} RED (exit ${code}, expected ${expected} ${outcome})"; tail -5 "${dir}/cli-${command}.log"
+      failures=$((failures + 1))
+    fi
+  done
+  (cd "${dir}" && DB="${db}" node -e '
+    const { Client } = require("pg");
+    (async () => { const c = new Client({ connectionString: process.env.PG_TEST_URL }); await c.connect();
+      await c.query(`DROP DATABASE IF EXISTS ${process.env.DB} WITH (FORCE)`); await c.end(); })();') || true
+}
+
 run_case() {
   local label="$1" module="$2" resolution="$3" type="$4" drizzle="$5" typescript="${6:-6.0.3}"
   local dir="${WORK}/${label}"
@@ -198,6 +236,7 @@ JSON
   else
     echo "${label}: runtime RED"; tail -5 "${dir}/runtime.log"; failures=$((failures + 1))
   fi
+  cli_case "${label}" "${dir}" "${folder}"
 }
 
 # drizzle-orm 0.45: the lowest supported version and the latest of the line.
@@ -210,6 +249,28 @@ run_case node16-1 node16 node16 commonjs 1.0.0-rc.6
 run_case nodenext-esm-1 nodenext nodenext module 1.0.0-rc.6
 run_case bundler-esm-1 esnext bundler module 1.0.0-rc.6
 run_case nodenext-esm-1-ts7 nodenext nodenext module 1.0.0-rc.6 7.0.2
+
+# A project without drizzle-orm: the CLI either refuses (exit 2, "drizzle-orm is not installed") or runs with the
+# drizzle-orm its installer put next to pg-migrate as a peer, saying so; which one depends on the package manager.
+NO_DRIZZLE="${WORK}/no-drizzle"
+mkdir -p "${NO_DRIZZLE}"
+cat >"${NO_DRIZZLE}/package.json" <<JSON
+{ "name": "consumer-no-drizzle", "private": true, "dependencies": { "@hoshinotatsuya/pg-migrate": "file:${TARBALL}", "pg": "8.18.0" } }
+JSON
+if (cd "${NO_DRIZZLE}" && pnpm install --offline --silent >"${NO_DRIZZLE}/install.log" 2>&1); then
+  if (cd "${NO_DRIZZLE}" && DATABASE_URL="${PG_TEST_URL}" npx --no-install pg-migrate plan --folder "${FOLDER_045}" --json \
+    >"${NO_DRIZZLE}/cli.json" 2>"${NO_DRIZZLE}/cli.log"); then code=0; else code=$?; fi
+  if [[ "${code}" == 2 ]] && grep -q 'drizzle-orm is not installed' "${NO_DRIZZLE}/cli.json"; then
+    echo "no-drizzle: cli refuses (exit 2, drizzle-orm is not installed)"
+  elif grep -q 'from the pg-migrate installation' "${NO_DRIZZLE}/cli.log"; then
+    echo "no-drizzle: cli runs with the peer drizzle-orm of the installer (exit ${code}, $(grep -m1 '"version"' "${NO_DRIZZLE}/cli.json" | tr -d ' ,')), and says so"
+  else
+    echo "no-drizzle: cli RED (exit ${code})"; tail -5 "${NO_DRIZZLE}/cli.log"; failures=$((failures + 1))
+  fi
+else
+  echo "no-drizzle: the offline install failed (needs the registry): NOT CHECKED"; tail -3 "${NO_DRIZZLE}/install.log"
+  failures=$((failures + 1))
+fi
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "consumer matrix: ${failures} red"

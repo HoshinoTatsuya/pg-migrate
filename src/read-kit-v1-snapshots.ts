@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 import type { KitV1Delta } from './types/kit-v1-delta.type';
 import type { KitV1Row } from './types/kit-v1-row.type';
 import type { KitV1Snapshot } from './types/kit-v1-snapshot.type';
@@ -42,7 +43,10 @@ export function readKitV1Snapshots(folder: MigrationsFolder): Map<string, KitV1S
       continue;
     }
     const refuse = (problem: string): Error =>
-      new Error(`detectSchemaDrift: ${path}: ${problem}; the schema of this migration cannot be rebuilt`);
+      new RefusalError(
+        REFUSAL_REASON.snapshot,
+        `detectSchemaDrift: ${path}: ${problem}; the schema of this migration cannot be rebuilt`,
+      );
     let raw: unknown;
     try {
       raw = JSON.parse(readFileSync(path, 'utf8'));
@@ -99,7 +103,8 @@ export function readKitV1Snapshots(folder: MigrationsFolder): Map<string, KitV1S
   }
   const bases = [...snapshots.values()].filter((snapshot) => snapshot.type === 'base');
   if (snapshots.size > 0 && bases.length !== 1) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.snapshot,
       `detectSchemaDrift: ${folder.path} has ${bases.length} base snapshots (${bases.map((item) => item.folder).join(', ') || 'none'}); ` +
         'drizzle-kit 1.x writes exactly one, in the first migration, and rebuilds every later schema from it',
     );
@@ -107,7 +112,8 @@ export function readKitV1Snapshots(folder: MigrationsFolder): Map<string, KitV1S
   for (const snapshot of snapshots.values()) {
     for (const parent of snapshot.prevIds) {
       if (parent !== origin && !snapshots.has(parent)) {
-        throw new Error(
+        throw new RefusalError(
+          REFUSAL_REASON.snapshot,
           `detectSchemaDrift: the snapshot of ${snapshot.folder} names parent ${parent}, which is not in ${folder.path} ` +
             '(a migration folder was deleted or not checked out); the schema cannot be rebuilt without it',
         );

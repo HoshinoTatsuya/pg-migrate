@@ -1,9 +1,11 @@
 import type { Client } from 'pg';
 
 import { appliedByName } from './applied-by-name';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { kitV1DrizzleSnapshot } from './kit-v1-drizzle-snapshot';
 import { readKitV1Snapshots } from './read-kit-v1-snapshots';
 import { reconstructKitV1State } from './reconstruct-kit-v1-state';
+import { RefusalError } from './refusal.error';
 import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
@@ -30,7 +32,8 @@ export async function kitV1ExpectedSnapshot(
       ? folder.migrations.map((migration) => migration.tag)
       : folder.migrations.filter((migration) => applied.has(migration.tag)).map((migration) => migration.tag);
   if (names.length === 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.snapshot,
       `detectSchemaDrift: the journal ${rows.qualified} has none of the folder migrations (${folder.path}); there is nothing ` +
         'to compare the database with (the migrations of this folder were never applied, or it is a different journal: migrationsSchema/migrationsTable)',
     );
@@ -42,7 +45,8 @@ export async function kitV1ExpectedSnapshot(
       .map((snapshot) => snapshot.id),
   );
   if (appliedIds.size === 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.snapshot,
       `detectSchemaDrift: none of the applied migrations of ${folder.path} has a snapshot.json; there is no schema to ` +
         'compare the database with',
     );
@@ -52,7 +56,8 @@ export async function kitV1ExpectedSnapshot(
     const snapshot = snapshots.get(id);
     const missing = snapshot?.prevIds.find((parent) => parent !== origin && !appliedIds.has(parent));
     if (snapshot !== undefined && missing !== undefined) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `detectSchemaDrift: migration ${snapshot.folder} is applied, but its parent ${snapshots.get(missing)?.folder} is ` +
           `not (${rows.qualified}). Its snapshot holds changes against a schema this database never had, so no ` +
           'rebuilt schema describes the database; apply the parent (runMigrations) and check again',

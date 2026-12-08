@@ -1,6 +1,7 @@
 import type { Client } from 'pg';
-
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { quoteIdent } from './quote-ident';
+import { RefusalError } from './refusal.error';
 import type { JournalLocation } from './types/journal-location.type';
 import type { LocalMigration } from './types/local-migration.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
@@ -37,7 +38,8 @@ export async function snapshotEntry(
   if (found !== undefined) {
     return found;
   }
-  throw new Error(
+  throw new RefusalError(
+    REFUSAL_REASON.nothingApplied,
     `detectSchemaDrift: the journal ${qualified} has none of the folder migrations (${folder.path}); there is nothing ` +
       'to compare the database with (the migrations of this folder were never applied, or it is a different journal: migrationsSchema/migrationsTable)',
   );

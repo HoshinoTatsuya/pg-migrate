@@ -2,10 +2,12 @@ import type { Client } from 'pg';
 
 import { LEFTOVER_INDEX_NAME } from './constants/leftover-index-name.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { hiddenIndexBuilds } from './hidden-index-builds';
 import { listInvalidIndexes } from './list-invalid-indexes';
 import { qualifiedIndexName } from './qualified-index-name';
 import { quoteIdent } from './quote-ident';
+import { RefusalError } from './refusal.error';
 
 /**
  * Refuses the deploy on an INVALID index of the schema, BEFORE any change.
@@ -59,7 +61,8 @@ export async function refuseInvalidIndexes(
   const unique = broken.filter((row) => row.unique).map((row) => row.index);
   const nonUnique = broken.filter((row) => !row.unique).map((row) => row.index);
   const hidden = await hiddenIndexBuilds(client);
-  throw new Error(
+  throw new RefusalError(
+    REFUSAL_REASON.invalidIndex,
     `INVALID indexes in schema ${schema}: ${broken.map((row) => `${row.index} (table ${row.table})`).join(', ')}. ` +
       (unique.length > 0
         ? `Postgres does not choose an INVALID index as the ON CONFLICT arbiter: an insert with a conflict target on ${unique.join(', ')} ` +

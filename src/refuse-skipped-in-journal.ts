@@ -1,6 +1,7 @@
 import type { Client } from 'pg';
-
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { quoteIdent } from './quote-ident';
+import { RefusalError } from './refusal.error';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
 
@@ -65,7 +66,8 @@ export async function refuseSkippedInJournal(
   }
   const skipped = behind.filter((file) => !edited.includes(file));
   if (skipped.length > 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.skipped,
       `migrations ${skipped.map((file) => `${file.tag} (when ${file.folderMillis})`).join(', ')} are older than the last ` +
         `applied one (${last}, ${new Date(last).toISOString()}), and the journal ${qualified} does not have them: drizzle-orm 0.45 would skip ` +
         'them silently on every deploy, and the first deploy after an upgrade to drizzle-orm 1.x would apply them out of order. ' +

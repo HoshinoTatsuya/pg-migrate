@@ -1,8 +1,9 @@
 import {
   LOCK_KEY_HASH,
+  MIGRATION_OUTCOME,
   MIGRATION_PHASE,
   type MigrationPhase,
-  MigrationStepError,
+  MigrationRunError,
   runMigrations,
 } from '@hoshinotatsuya/pg-migrate';
 import type { Client } from 'pg';
@@ -27,9 +28,13 @@ export async function migratePhase(client: Client, migrationsFolder: string, pha
       },
     });
   } catch (error) {
-    if (error instanceof MigrationStepError) {
-      // error.tags — the migration(s) of the failed step, error.kind — STEP_KIND, and
-      // error.leftInvalidIndexes — INVALID indexes the step left behind.
+    if (error instanceof MigrationRunError) {
+      // error.outcome — MIGRATION_OUTCOME (refused, lock-wait-exceeded, failed, unknown, interrupted,
+      // connection-lost), error.reason — REFUSAL_REASON of a refusal, error.applied — the steps this run applied
+      // before it stopped, error.failedStep and error.leftInvalidIndexes — the step that failed and what it left.
+      if (error.outcome === MIGRATION_OUTCOME.unknown) {
+        console.log(`check what is recorded before retrying: ${error.failedStep?.tags.join(', ')}`);
+      }
     }
     throw error;
   }

@@ -5,6 +5,66 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.12.0] - 2026-12-08
+
+### Added
+
+- A command-line tool, `pg-migrate` (the package's `bin`): `pg-migrate migrate`, `plan` (`--fail-if-pending`: exit 10
+  when a migration is pending) and `drift` over a drizzle-kit folder, with the library's options as flags
+  (`--lock-key`, `--lock-wait-ms`, `--lock-timeout-ms`, `--lock-timeout-attempts`, `--phase`, `--allow-out-of-order`,
+  …; the defaults in `--help` come from `MIGRATE_DEFAULTS`). `npx --no-install pg-migrate migrate --folder ./drizzle
+  --lock-key myapp:schema-migrations` replaces the deploy script.
+  - One exit code per outcome (`EXIT_CODE`, exported): 0 done, 1 internal error, 2 usage, 3 cannot connect, 4 lock
+    wait exceeded, 5 refused before any change, 6 failed with the applied steps reported, 7 outcome unknown (the
+    connection was lost during a step), 8 interrupted by a signal, 10 findings (drift, pending), 11 drift could not be
+    determined. 1 is never "findings": Node.js exits with 1 on a crash.
+  - `--format json` / `--json-file PATH`: a report with `schemaVersion: 1` (outcome, exit code, `changed`, the
+    connection without the URL, the drizzle-orm used, applied steps, the failed step with the INVALID indexes it left,
+    the signal, the error with SQLSTATE, detail and hint), printed on every path including usage errors and written
+    atomically. Its JSON Schema ships in the package: `@hoshinotatsuya/pg-migrate/schema/report.v1.json`.
+  - The connection comes from the environment only (`DATABASE_URL`, `--url-env NAME`, or `--pg-env` for the libpq
+    variables). A connection string on the command line is refused unseen; an unset or empty variable, a value that is
+    not a `postgres://` URL (node-postgres would read most of the password as the database name) or does not parse
+    is exit 2. All output passes one scrubber (the URL, the password raw, encoded and decoded, `password=` values,
+    `PGPASSWORD`); errors are printed by their fields, stack traces only with `--debug`. A wrong password, a missing
+    database and a TLS failure are not retried. node-postgres's multi-line `sslmode` warning becomes one line.
+  - The drizzle-orm check: the CLI compares the project's drizzle-orm (`--project-dir`) with the one pg-migrate
+    loads and refuses a mismatch (exit 2, both versions and paths) before loading the library.
+  - Signals: the first SIGINT/SIGTERM stops the lock wait at once or lets the running step finish and starts no other
+    (exit 8); a second one closes the connection (exit 7).
+  - `examples/ci/`: a GitHub Actions deploy step and a pull-request check (migrate, drift, plan), quoted in the
+    READMEs and checked against the CLI's flags.
+- `MigrationRunError`: every failure of `runMigrations` (and the refusals of `planMigrations` and
+  `detectSchemaDrift`) has `outcome` (`MIGRATION_OUTCOME`: `refused`, `lock-wait-exceeded`, `failed`, `unknown`,
+  `interrupted`, `connection-lost`), decided by the stage of the run, not by the text; `reason` (`REFUSAL_REASON`) of a
+  refusal, named where it is thrown; `applied` (the steps this run finished before the failure: before, they were
+  lost on the failure path); `journalUpgraded`; `failedStep`; `leftInvalidIndexes`; `lostConnection`. The message is
+  unchanged.
+- `MigrationReport.journalUpgraded`: a drizzle-orm 0.45 migrations table upgraded in place is a change even when no
+  migration was pending.
+- `connectWithRetry(…, { retryable })`: a failure the predicate calls permanent stops at once.
+
+### Changed
+
+- `runMigrations` throws `MigrationRunError` for every failure. Its `cause` is the original failure: the
+  `MigrationStepError` of a failed step (as before), and now also the signal's reason, a hook's error or a driver
+  error, which were thrown as they were.
+- `connectWithRetry` keeps the last driver error as the `cause` of its deadline error (before: only in the text).
+- A migrations folder that cannot be read (drizzle's own reader, the journal JSON) and an unreadable drizzle-kit 0.x
+  snapshot are refusals with a reason (`folder`, `snapshot`); the messages are unchanged.
+
+### Fixed
+
+- The README and `examples/deploy-options.ts` caught `MigrationStepError` on the error `runMigrations` throws. That
+  branch never ran: a step failure was always wrapped in a plain `Error` with the step error as its `cause`. The
+  example now catches `MigrationRunError` and reads `outcome`, `failedStep` and `applied`.
+
+### Migration
+
+- Code that compared the thrown value with the signal's reason, a hook's error or a `RESET` failure by identity
+  (`error === reason`) compares `error.cause` instead; `error.message` and `error instanceof Error` are unchanged.
+- Code that matched refusal texts can use `error.outcome` and `error.reason`.
+
 ## [0.11.2] - 2026-12-08
 
 ### Fixed

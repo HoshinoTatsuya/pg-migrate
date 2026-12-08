@@ -1,7 +1,9 @@
 import type { Client } from 'pg';
 
 import { appliedByName } from './applied-by-name';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { outOfOrderMigrations } from './out-of-order-migrations';
+import { RefusalError } from './refusal.error';
 import type { AppliedByName } from './types/applied-by-name.type';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
@@ -38,7 +40,8 @@ export async function refuseOutOfOrder(
     return tag === undefined ? [] : [{ id: row.id, tag }];
   });
   if (again.length > 0) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.journalRows,
       `the migrations table ${table} has rows without a name whose hash is a migration not applied by name: ` +
         `${again.map((row) => `id ${row.id} = ${row.tag}`).join(', ')}. drizzle-orm 1.x ignores rows without a name and ` +
         'would apply these migrations again; such rows are written by drizzle-orm 0.45 after the table was upgraded ' +
@@ -60,7 +63,8 @@ export async function refuseOutOfOrder(
   if (late.length > 0 && last !== undefined) {
     const names = late.map((migration) => migration.tag).join(', ');
     if (!allowOutOfOrder) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.outOfOrder,
         `migrations ${names} are older than the last applied one (${last.tag}), and the table ${table} does not have ` +
           'them: drizzle-orm 1.x would apply them now, out of order, without a warning. Usually this is a migration from ' +
           'a branch merged after a newer one. If it does not depend on the newer migrations and they do not depend on it, ' +

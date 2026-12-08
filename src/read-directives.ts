@@ -1,8 +1,10 @@
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { MIGRATION_DIRECTIVE } from './constants/migration-directive.constant';
 import { MIGRATION_PHASE } from './constants/migration-phase.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { STEP_KIND } from './constants/step-kind.constant';
 import { TIMER_LIMIT } from './constants/timer-limit.constant';
+import { RefusalError } from './refusal.error';
 import type { MigrationDirectives } from './types/migration-directives.type';
 import type { MigrationPhase } from './types/migration-phase.type';
 
@@ -18,7 +20,7 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
   let maxBatches: number | undefined;
   let phase: MigrationPhase | undefined;
   const fail = (line: string, why: string): never => {
-    throw new Error(`migration ${tag}: "${line}" — ${why}`);
+    throw new RefusalError(REFUSAL_REASON.folder, `migration ${tag}: "${line}" — ${why}`);
   };
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();

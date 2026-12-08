@@ -1,6 +1,7 @@
 import type { Client } from 'pg';
-
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { SESSION_TRANSACTION } from './constants/session-transaction.constant';
+import { RefusalError } from './refusal.error';
 import { sessionTransaction } from './session-transaction';
 
 /**
@@ -16,7 +17,8 @@ export async function refuseOpenTransaction(client: Client, hook: string): Promi
     throw failures[0];
   }
   if (state === SESSION_TRANSACTION.open || state === SESSION_TRANSACTION.failed) {
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.hookTransaction,
       `Migrations not applied: ${hook} left an ${state === SESSION_TRANSACTION.failed ? 'aborted' : 'unfinished'} ` +
         'transaction — the migrations would run inside it. The hook must finish its own transactions (COMMIT/ROLLBACK); ' +
         'it was rolled back.',

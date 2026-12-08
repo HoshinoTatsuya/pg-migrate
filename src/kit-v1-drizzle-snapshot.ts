@@ -1,3 +1,5 @@
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 import type { DrizzleSnapshot } from './types/drizzle-snapshot.type';
 import type { KitV1Row } from './types/kit-v1-row.type';
 
@@ -27,7 +29,8 @@ export function kitV1DrizzleSnapshot(rows: readonly KitV1Row[]): DrizzleSnapshot
   const text = (row: KitV1Row, field: string): string => {
     const value = row[field];
     if (typeof value !== 'string') {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `detectSchemaDrift: ${row.entityType} entity without a ${field}: ${JSON.stringify(row)}`,
       );
     }
@@ -53,7 +56,8 @@ export function kitV1DrizzleSnapshot(rows: readonly KitV1Row[]): DrizzleSnapshot
   const tableOf = (row: KitV1Row): Table => {
     const table = tables.get(JSON.stringify([text(row, 'schema'), text(row, 'table')]));
     if (table === undefined) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `detectSchemaDrift: ${row.entityType} ${text(row, 'name')} belongs to table ${text(row, 'schema')}.${text(row, 'table')}, ` +
           'which the rebuilt schema does not have',
       );

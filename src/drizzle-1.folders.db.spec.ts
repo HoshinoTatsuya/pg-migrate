@@ -146,8 +146,13 @@ describeDb('drizzle-orm 1.x: folders, migrations table, agreement with drizzle [
     await legacy(theirs);
     const folder = fixtureUpTo(2);
 
-    await runMigrations(ours, { lockKey: 'k', migrationsFolder: folder, log });
+    const report = await runMigrations(ours, { lockKey: 'k', migrationsFolder: folder, log });
     await drizzleMigrate(theirs, folder);
+    // The upgrade is a change of its own: the report says so (a run with nothing pending would too).
+    expect(report.journalUpgraded).toBe(true);
+    expect((await runMigrations(ours, { lockKey: 'k', migrationsFolder: folder, log })).journalUpgraded).toBe(
+      false,
+    );
 
     const shape = async (client: Client) =>
       (

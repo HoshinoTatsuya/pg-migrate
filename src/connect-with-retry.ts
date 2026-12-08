@@ -16,6 +16,10 @@ import { valueText } from './value-text';
  * if it is smaller): an attempt with a ceiling of a few ms achieves nothing and
  * replaces the real failure cause with a timeout.
  *
+ * `retryable(error)` (default: every failure is retried) returning false stops at once: a wrong password or
+ * a missing database does not get better in a minute. The thrown error keeps the last failure in `cause`
+ * (its `code` tells a refused port from a failed login without reading the text).
+ *
  * The returned client has an `'error'` handler (a log line): without a listener, the server
  * closing the session while no query is active crashes the process.
  */
@@ -24,7 +28,7 @@ export async function connectWithRetry(
   deadlineMs: number,
   intervalMs: number,
   log: (line: string) => void,
-  options: { readonly signal?: AbortSignal } = {},
+  options: { readonly signal?: AbortSignal; readonly retryable?: (error: unknown) => boolean } = {},
 ): Promise<Client> {
   // NaN in the deadline or the interval makes the comparison with the deadline always false:
   // retries would go on forever. A deadline above the timer ceiling would become the ceiling
@@ -68,6 +72,13 @@ export async function connectWithRetry(
       await client.end().catch(() => undefined);
       options.signal?.throwIfAborted();
       const reason = error instanceof Error ? error.message : valueText(error);
+      // A wrong password, a missing database, a certificate the client refuses: another attempt gets the
+      // same answer, so waiting out the deadline only hides the cause for a minute.
+      if (options.retryable !== undefined && !options.retryable(error)) {
+        throw new Error(`Database connection refused (attempt ${attempt}, not retried): ${reason}`, {
+          cause: error,
+        });
+      }
       const floor =
         ownCeiling !== undefined && ownCeiling > 0
           ? Math.min(ownCeiling, MIGRATE_DEFAULTS.MIN_CONNECT_ATTEMPT_MS)
@@ -76,6 +87,7 @@ export async function connectWithRetry(
       if (deadlineMs - (Date.now() - startedAt + intervalMs) < Math.min(floor, deadlineMs)) {
         throw new Error(
           `Database unreachable within ${deadlineMs} ms (${attempt} attempts), last reason: ${reason}`,
+          { cause: error },
         );
       }
       log(`database not answering yet (attempt ${attempt}): ${reason}`);

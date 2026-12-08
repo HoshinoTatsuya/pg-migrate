@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { KIT_V1_DDL } from './constants/kit-v1-ddl.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
+import { RefusalError } from './refusal.error';
 import type { KitV1Delta } from './types/kit-v1-delta.type';
 import type { KitV1Edge } from './types/kit-v1-edge.type';
 import type { KitV1Row } from './types/kit-v1-row.type';
@@ -31,7 +33,10 @@ export class KitV1State {
     for (const row of rows) {
       const key = KitV1State.keyOf(row);
       if (this.bucket(row.entityType).has(key)) {
-        throw new Error(`the base snapshot has ${row.entityType} ${key} twice`);
+        throw new RefusalError(
+          REFUSAL_REASON.snapshot,
+          `the base snapshot has ${row.entityType} ${key} twice`,
+        );
       }
       this.bucket(row.entityType).set(key, structuredClone(row));
     }
@@ -41,7 +46,8 @@ export class KitV1State {
   static keyOf(row: KitV1Row): string {
     const fields = KIT_V1_DDL.identity[row.entityType];
     if (fields === undefined) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `entity type "${row.entityType}" is not one drizzle-kit 1.0 knows; the snapshot is from a newer drizzle-kit`,
       );
     }
@@ -73,7 +79,8 @@ export class KitV1State {
       return;
     }
     if (!Object.keys(stored).every((field) => isDeepStrictEqual(stored[field], row[field] ?? null))) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `a create delta adds ${row.entityType} ${key}, and another one with other values has this key`,
       );
     }
@@ -139,7 +146,10 @@ export class KitV1State {
       this.bucket(item.entityType).set(KitV1State.keyOf(item), item);
     }
     if (restore) {
-      throw new Error(`a rename moves ${type} ${key} onto a key that another ${type} already has`);
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
+        `a rename moves ${type} ${key} onto a key that another ${type} already has`,
+      );
     }
   }
 
@@ -148,7 +158,10 @@ export class KitV1State {
     const type = qualified.slice(0, separator);
     const key = qualified.slice(separator + 1);
     if (separator < 0 || !this.bucket(type).has(key)) {
-      throw new Error(`a delta names ${qualified.replace('\0', ' ')}, which does not exist at that point`);
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
+        `a delta names ${qualified.replace('\0', ' ')}, which does not exist at that point`,
+      );
     }
     return [type, key];
   }
@@ -156,7 +169,8 @@ export class KitV1State {
   private bucket(type: string): Map<string, KitV1Row> {
     const bucket = this.store.get(type);
     if (bucket === undefined) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `entity type "${type}" is not one drizzle-kit 1.0 knows; the snapshot is from a newer drizzle-kit`,
       );
     }

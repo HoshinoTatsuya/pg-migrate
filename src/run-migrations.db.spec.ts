@@ -9,6 +9,7 @@ import { LOCK_KEY_HASH, LOCK_KEY_SQL } from './constants/lock-key-hash.constant'
 import { NO_TRANSACTION_MARKER } from './constants/no-transaction-marker.constant';
 import { POSTGRES_LIMIT } from './constants/postgres-limit.constant';
 import { TIMER_LIMIT } from './constants/timer-limit.constant';
+import { MigrationRunError } from './migration-run.error';
 import { runMigrations } from './run-migrations';
 import { createTestDatabase, removeFolder, writeMigrations } from './testing/test-database';
 
@@ -270,7 +271,9 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
     }).catch((e: unknown) => e);
 
     // lockPollMs = a minute: without an interruptible pause the refusal would come only at the jest timeout.
-    expect(failure).toBe(reason);
+    expect(failure).toBeInstanceOf(MigrationRunError);
+    expect((failure as MigrationRunError).cause).toBe(reason);
+    expect((failure as MigrationRunError).outcome).toBe('interrupted');
     expect((await client.query("SELECT to_regclass('items') AS t")).rows[0].t).toBeNull();
     expect(await advisoryLocks(client)).toBe(1); // only the holder's lock
   });
@@ -633,18 +636,22 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
     folder = writeMigrations([INIT]);
     const client = await connect();
     const hookFailure = new Error('hook failed');
-    await expect(
-      runMigrations(client, {
-        lockKey: 'k',
-        migrationsFolder: folder,
-        log,
-        afterMigrate: async (c) => {
-          await c.query('BEGIN');
-          await c.query('SELECT 1/0').catch(() => undefined);
-          throw hookFailure;
-        },
-      }),
-    ).rejects.toBe(hookFailure);
+    const failure = await runMigrations(client, {
+      lockKey: 'k',
+      migrationsFolder: folder,
+      log,
+      afterMigrate: async (c) => {
+        await c.query('BEGIN');
+        await c.query('SELECT 1/0').catch(() => undefined);
+        throw hookFailure;
+      },
+    }).then(
+      () => undefined,
+      (error: unknown) => error as MigrationRunError,
+    );
+    expect(failure?.cause).toBe(hookFailure);
+    // The steps are applied and recorded: a failure after them is "failed" with the steps listed, not "refused".
+    expect([failure?.outcome, failure?.applied.length]).toEqual(['failed', 1]);
     expect(await sessionState(client)).toEqual({ locks: 0, lockTimeout: '0' });
   });
 
@@ -702,9 +709,11 @@ describeDb('runMigrations [needs PG_TEST_URL]', () => {
       typeof args[0] === 'string' && args[0].startsWith('RESET ')
         ? Promise.reject(resetFailure)
         : original(...args);
-    await expect(runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log })).rejects.toBe(
-      resetFailure,
+    const failure = await runMigrations(client, { lockKey: 'k', migrationsFolder: folder, log }).then(
+      () => undefined,
+      (error: unknown) => error as MigrationRunError,
     );
+    expect(failure?.cause).toBe(resetFailure);
     expect(await advisoryLocks(client)).toBe(0);
   });
 

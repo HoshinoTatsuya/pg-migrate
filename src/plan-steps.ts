@@ -1,6 +1,8 @@
 import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
 import { MIGRATION_PHASE } from './constants/migration-phase.constant';
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { STEP_KIND } from './constants/step-kind.constant';
+import { RefusalError } from './refusal.error';
 import type { DrizzleLine } from './types/drizzle-line.type';
 import type { MigrationPhase } from './types/migration-phase.type';
 import type { MigrationStep } from './types/migration-step.type';
@@ -42,7 +44,8 @@ export function planSteps(
   }
   if (options.phase === MIGRATION_PHASE.contract && firstContract > 0) {
     const before = pending.slice(0, firstContract).map((migration) => migration.tag);
-    throw new Error(
+    throw new RefusalError(
+      REFUSAL_REASON.phase,
       `phase contract: before contract migration ${pending[firstContract]?.tag}, ${before.join(', ')} are not applied — ` +
         'the new code version was rolled out without them. First phase expand (before rolling out the code), then contract (after)',
     );
@@ -64,7 +67,8 @@ export function planSteps(
       current !== undefined &&
       current.file.folderMillis <= previous.file.folderMillis
     ) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.folder,
         `migration timestamps out of order: ${current.tag} (when ${current.file.folderMillis}) is not newer than ` +
           `${previous.tag} (when ${previous.file.folderMillis}). Migrations are applied in steps, and drizzle ` +
           'would skip it silently. Give it a timestamp newer than the previous one (the when field in meta/_journal.json)',

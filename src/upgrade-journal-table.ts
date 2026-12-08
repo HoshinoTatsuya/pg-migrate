@@ -9,6 +9,8 @@ import type { AppliedByName } from './types/applied-by-name.type';
  * call, because drizzle upgrades with the list it is given, and pg-migrate gives it one step at a time:
  * the rows of the earlier migrations would match nothing and drizzle would refuse.
  *
+ * Returns whether the table was upgraded (a change even when no migration is pending).
+ *
  * The change is additive: drizzle-orm 0.45 still reads and writes the upgraded table (it selects and
  * inserts only `id, hash, created_at`), so a rollback of the application keeps working.
  */
@@ -16,9 +18,9 @@ export async function upgradeJournalTable(
   client: Client,
   state: AppliedByName,
   log: (line: string) => void,
-): Promise<void> {
+): Promise<boolean> {
   if (state.journal.state !== 'legacy') {
-    return;
+    return false;
   }
   const table = state.journal.qualified;
   await client.query('BEGIN');
@@ -38,4 +40,5 @@ export async function upgradeJournalTable(
   log(
     `migrations table ${table} upgraded to the drizzle-orm 1.x shape (name, applied_at): ${state.upgrade.length} row(s) named`,
   );
+  return true;
 }

@@ -4,6 +4,7 @@ import { abortableDelay } from './abortable-delay';
 import { LOCK_KEY_SQL, type LockKeyHash } from './constants/lock-key-hash.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { describeLockHolder } from './describe-lock-holder';
+import { LockWaitExceededError } from './lock-wait-exceeded.error';
 import type { MigrateOptions } from './types/migrate-options.type';
 
 /**
@@ -32,7 +33,7 @@ export async function acquireMigrationLock(
     const waited = Date.now() - startedAt;
     const holder = await describeLockHolder(client, options.lockKey, hash);
     if (waited >= waitMs) {
-      throw new Error(
+      throw new LockWaitExceededError(
         `Migrations not applied: migration lock "${options.lockKey}" held longer than ${waitMs} ms — ${holder}. ` +
           'If the holder is hung: SELECT pg_terminate_backend(<pid>) and repeat the deploy.',
       );

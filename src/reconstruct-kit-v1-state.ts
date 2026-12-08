@@ -1,4 +1,6 @@
+import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { KitV1State } from './kit-v1-state';
+import { RefusalError } from './refusal.error';
 import type { KitV1Snapshot } from './types/kit-v1-snapshot.type';
 
 /**
@@ -23,7 +25,8 @@ export function reconstructKitV1State(
     try {
       state.apply(snapshot.deltas);
     } catch (error) {
-      throw new Error(
+      throw new RefusalError(
+        REFUSAL_REASON.snapshot,
         `snapshot of ${snapshot.folder}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
@@ -31,7 +34,7 @@ export function reconstructKitV1State(
   const lookup = (id: string): KitV1Snapshot => {
     const snapshot = snapshots.get(id);
     if (snapshot === undefined) {
-      throw new Error(`snapshot ${id} is not in the migrations folder`);
+      throw new RefusalError(REFUSAL_REASON.snapshot, `snapshot ${id} is not in the migrations folder`);
     }
     return snapshot;
   };

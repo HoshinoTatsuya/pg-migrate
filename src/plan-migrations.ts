@@ -8,6 +8,7 @@ import { outOfOrderMigrations } from './out-of-order-migrations';
 import { pendingMigrations } from './pending-migrations';
 import { planSteps } from './plan-steps';
 import { readMigrationsFolder } from './read-migrations-folder';
+import { refusalAsRunError } from './refusal-as-run-error';
 import { sqlWithoutLiterals } from './sql-without-literals';
 import type { MigrationPlan } from './types/migration-plan.type';
 import type { PlanOptions } from './types/plan-options.type';
@@ -22,37 +23,41 @@ import type { PlanOptions } from './types/plan-options.type';
  * without `allowOutOfOrder`. The basis of a CI "dangerous migration" check.
  */
 export async function planMigrations(client: Client, options: PlanOptions): Promise<MigrationPlan> {
-  const journal = {
-    schema: options.migrationsSchema ?? MIGRATE_DEFAULTS.JOURNAL_SCHEMA,
-    table: options.migrationsTable ?? MIGRATE_DEFAULTS.JOURNAL_TABLE,
-  };
-  const folder = readMigrationsFolder(options.migrationsFolder);
-  const pending = await pendingMigrations(client, folder, journal);
-  const { steps, deferred } = planSteps(pending, {
-    transactionPerMigration: options.transactionPerMigration === true,
-    phase: options.phase,
-    line: folder.line,
-  });
-  const outOfOrder =
-    folder.line === DRIZZLE_LINE.v1
-      ? outOfOrderMigrations(folder, (await appliedByName(client, folder, journal)).applied).late.map(
-          (migration) => migration.tag,
-        )
-      : [];
-  return {
-    steps: steps.map((step) => ({
-      kind: step.kind,
-      migrations: step.migrations.map((migration) => ({
-        tag: migration.tag,
-        when: migration.file.folderMillis,
-        phase: migration.directives.phase,
-        statements: migration.file.sql
-          // A chunk of comments only (a header followed by a statement-breakpoint) runs nothing.
-          .filter((statement) => sqlWithoutLiterals(statement).trim() !== '')
-          .map((statement) => ({ text: statement.trim(), lock: classifyStatementLock(statement) })),
+  try {
+    const journal = {
+      schema: options.migrationsSchema ?? MIGRATE_DEFAULTS.JOURNAL_SCHEMA,
+      table: options.migrationsTable ?? MIGRATE_DEFAULTS.JOURNAL_TABLE,
+    };
+    const folder = readMigrationsFolder(options.migrationsFolder);
+    const pending = await pendingMigrations(client, folder, journal);
+    const { steps, deferred } = planSteps(pending, {
+      transactionPerMigration: options.transactionPerMigration === true,
+      phase: options.phase,
+      line: folder.line,
+    });
+    const outOfOrder =
+      folder.line === DRIZZLE_LINE.v1
+        ? outOfOrderMigrations(folder, (await appliedByName(client, folder, journal)).applied).late.map(
+            (migration) => migration.tag,
+          )
+        : [];
+    return {
+      steps: steps.map((step) => ({
+        kind: step.kind,
+        migrations: step.migrations.map((migration) => ({
+          tag: migration.tag,
+          when: migration.file.folderMillis,
+          phase: migration.directives.phase,
+          statements: migration.file.sql
+            // A chunk of comments only (a header followed by a statement-breakpoint) runs nothing.
+            .filter((statement) => sqlWithoutLiterals(statement).trim() !== '')
+            .map((statement) => ({ text: statement.trim(), lock: classifyStatementLock(statement) })),
+        })),
       })),
-    })),
-    deferred: deferred.map((migration) => migration.tag),
-    outOfOrder,
-  };
+      deferred: deferred.map((migration) => migration.tag),
+      outOfOrder,
+    };
+  } catch (error) {
+    throw refusalAsRunError(error);
+  }
 }
