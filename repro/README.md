@@ -23,6 +23,13 @@ That is the one command. It needs Docker (with compose), Node.js 24 and pnpm (`c
 3. starts PostgreSQL 17.11 from `compose.yml` (`postgres:17.11-alpine`, pinned by digest; data in tmpfs, a random
    local port), runs the five scripts one after another, and removes the container.
 
+Another Postgres: `REPRO_PG_IMAGE=postgres:19-alpine sh repro/run.sh` (any image; the default stays the pinned
+17.11). The first line of the output names the version the run actually got (`SHOW server_version`). All five
+scripts behaved as documented on 17.11 and on 19.0 (`postgres:19-alpine`, 2026-12-08). The tmpfs is mounted on
+`/var/lib/postgresql` with `PGDATA` inside it (checked on 17.11 and 19.0): the official images from 18 on refuse to
+start with a mount on `/var/lib/postgresql/data`, and the images up to 17 declare that path a volume, which would
+put the data on disk instead.
+
 The scripts connect as the container's superuser. The case of a role without `pg_read_all_stats` (another role's
 index build is invisible to it) is covered by the test suite, not here.
 

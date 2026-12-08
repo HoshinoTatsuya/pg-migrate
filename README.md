@@ -138,7 +138,7 @@ schema-per-tenant runner.
 
 ## Requirements
 
-- Node.js ≥ 24; Postgres 15, 16, 17, 18; `pg ^8.18.0` (node-postgres), optionally `@types/pg >=8.15.0`.
+- Node.js ≥ 24; Postgres 15, 16, 17, 18, 19 (the full suite runs on each; below 15 not tested); `pg ^8.18.0` (node-postgres), optionally `@types/pg >=8.15.0`.
 - `drizzle-orm >=0.45.2 <0.46 || >=1.0.0-rc.6 <2`, with the drizzle-kit of the same line. The folder layout must
   match the installed drizzle-orm: each drizzle line reads only its own layout, so anything else is a refusal
   before the first query (a folder with both layouts, or neither, too).

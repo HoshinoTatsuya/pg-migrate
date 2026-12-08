@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ['15', '16', '17', '18']
+        postgres: ['15', '16', '17', '18', '19']
     env:
       PG_TEST_IMAGE: postgres:${{ matrix.postgres }}-alpine
     steps:
@@ -72,9 +72,11 @@ jobs:
     # repro/: every deploy failure of the README reproduced against drizzle-orm 0.45.4 and 1.0.0-rc.6 (and
     # drizzle-kit migrate 0.31.11 and 1.0.0-rc.6) next to pg-migrate built from this commit (PostgreSQL 17.11
     # pinned by digest, through docker compose). A script exits non-zero
-    # when either side stops behaving as documented, so a regression turns this job red.
+    # when either side stops behaving as documented, so a regression turns this job red. Twice: on the pinned 17.11,
+    # then on Postgres 19 (REPRO_PG_IMAGE): the images from 18 on lay out their data directory differently, and
+    # compose.yml's tmpfs has to suit both.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -84,3 +86,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: sh repro/run.sh
+      - run: sh repro/run.sh
+        env:
+          REPRO_PG_IMAGE: postgres:19-alpine

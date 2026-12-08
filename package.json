@@ -1,6 +1,6 @@
 {
   "name": "@hoshinotatsuya/pg-migrate",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Safe drizzle-orm migrations for Postgres: advisory lock with a wait ceiling, lock_timeout, refusal on INVALID indexes and skipped migrations, CREATE INDEX CONCURRENTLY, batched backfills, expand/contract phases, plans and schema drift checks.",
   "keywords": [
     "postgres",

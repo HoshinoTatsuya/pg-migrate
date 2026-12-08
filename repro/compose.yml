@@ -3,15 +3,22 @@
 services:
   postgres:
     # Pinned: 17.11 by tag and by digest, so that a rerun next month runs the server the article measured.
+    # REPRO_PG_IMAGE runs the same scripts on another server, e.g. REPRO_PG_IMAGE=postgres:19-alpine; run.sh
+    # prints the version the run got.
     # The stand runs as this superuser; the role without pg_read_all_stats is covered by the test suite only.
-    image: postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0
+    image: ${REPRO_PG_IMAGE:-postgres:17.11-alpine@sha256:e5d2edd28b1f8d40a0a6c0c9cdc545b19b56a0d5d88f94bc11a97d970d4700d0}
     environment:
       POSTGRES_USER: repro
       POSTGRES_PASSWORD: repro
+      # One data directory for every image, inside the tmpfs below. The images up to 17 keep PGDATA in
+      # /var/lib/postgresql/data and declare it a VOLUME, so Docker puts an anonymous volume (on disk) over that
+      # path even under a tmpfs on /var/lib/postgresql; 18 and later keep it in /var/lib/postgresql/<major>/docker
+      # and refuse to start with a mount on /var/lib/postgresql/data ("unused mount/volume").
+      PGDATA: /var/lib/postgresql/tmpfs-data
     ports:
       - '127.0.0.1::5432'
     tmpfs:
-      - /var/lib/postgresql/data
+      - /var/lib/postgresql
     # Ready means a query over TCP: the temporary server of initdb listens only on the socket and restarts.
     healthcheck:
       test: ['CMD-SHELL', "psql -h 127.0.0.1 -U repro -d postgres -tAc 'select 1' | grep -q 1"]

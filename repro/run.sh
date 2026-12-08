@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs every reproduction: builds and packs the library from this checkout, installs it next to the pinned
 # drizzle-orm and drizzle-kit versions inside repro/ only, starts a throwaway Postgres 17.11 (compose.yml, pinned
-# by digest) and runs the
-# scripts one after another. Exits non-zero if any script does (a regression of either side).
+# by digest; REPRO_PG_IMAGE=<image> runs another server, the first line of the output names the version the run got)
+# and runs the scripts one after another. Exits non-zero if any script does (a regression of either side).
 # Needs: Docker with compose, Node.js 24, pnpm (corepack enable).
 set -eu
 REPRO="$(cd "$(dirname "$0")" && pwd)"

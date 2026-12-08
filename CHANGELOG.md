@@ -5,6 +5,29 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.11.1] - 2026-12-08
+
+No changes to the package's code: the reproductions, the support statement and CI.
+
+### Fixed
+
+- `repro/compose.yml` mounted its tmpfs on `/var/lib/postgresql/data`. The official Postgres images from 18 on refuse
+  to start with a mount there ("unused mount/volume"), so `repro/run.sh` could not run on them. The tmpfs is now on
+  `/var/lib/postgresql` with `PGDATA=/var/lib/postgresql/tmpfs-data` inside it: on the images up to 17 a tmpfs on
+  `/var/lib/postgresql` alone is not enough, since they declare `/var/lib/postgresql/data` a volume and Docker puts
+  an anonymous volume (on disk) over it. Checked on 17.11 and 19.0; with the old mount the 19.0 run fails at start.
+
+### Changed
+
+- `repro/compose.yml`: `REPRO_PG_IMAGE` replaces the Postgres image (the default stays 17.11 pinned by digest); the
+  first line of the output already names the server version the run got. Documented in `repro/README.md`. All five
+  scripts behaved as documented on 17.11 and on 19.0.
+- Postgres 19 is supported and tested: the full suite (both drizzle lines) and the reproductions passed on
+  PostgreSQL 19.0 (`postgres:19-alpine`). The README (English and Russian) lists 15, 16, 17, 18, 19; Postgres below 15
+  is still not tested.
+- CI: `19` in the Postgres matrix of the `test` job; the `repro` job runs the reproductions a second time on
+  `postgres:19-alpine`.
+
 ## [0.11.0] - 2026-12-08
 
 ### Changed
