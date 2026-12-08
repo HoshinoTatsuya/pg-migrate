@@ -1,3 +1,4 @@
+import { LOCK_HOLDER_CANDIDATES_SQL } from './constants/lock-holder-candidates-sql.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { POSTGRES_ERROR_CODE } from './constants/postgres-error-code.constant';
 import { STEP_KIND } from './constants/step-kind.constant';
@@ -59,9 +60,8 @@ export function migrationFailure(
         'run stay applied and are recorded in the journal — repeating is safe';
     lines.push(
       `hint: the migration waited for a lock longer than ${lockTimeoutMs} ms — another transaction holds it ` +
-        `(a dump, a psql session, a hung transaction). ${done}. Who holds it: SELECT pid, application_name, state, ` +
-        'xact_start, left(query, 120) FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start; ' +
-        'wait for it to end or terminate it and repeat the deploy',
+        `(a dump, a psql session, a hung transaction). ${done}. Who holds it (run in the migrated database): ` +
+        `${LOCK_HOLDER_CANDIDATES_SQL}; wait for it to end or terminate it and repeat the deploy`,
     );
   }
   if (step !== undefined && step.leftInvalidIndexes.length > 0) {

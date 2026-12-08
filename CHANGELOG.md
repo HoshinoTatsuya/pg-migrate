@@ -5,6 +5,19 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.11.2] - 2026-12-08
+
+### Fixed
+
+- The 55P03 hint of `migrationFailure` (a migration waited for a lock longer than `lock_timeout`) gave a query over
+  `pg_stat_activity` that listed the open transactions of every database of the cluster and the operator's own
+  session. A lock on a relation belongs to its database, so the transactions of other databases cannot hold it, and
+  the query's own implicit transaction always made the operator's session a candidate: on a shared cluster the list
+  pointed at sessions that had nothing to do with the wait. The query now has `datname = current_database()` and
+  `pid <> pg_backend_pid()`, and the hint says to run it in the migrated database. Checked against a server: a holder
+  in the migrated database is listed, an open transaction in another database and the session running the query
+  are not.
+
 ## [0.11.1] - 2026-12-08
 
 No changes to the package's code: the reproductions, the support statement and CI.

@@ -505,7 +505,8 @@ crashing the process.
 `refuseInvalidIndexes(client, log, schema?, ignore?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
 { allowOutOfOrder? })` (skipped on 0.45, out of order on 1.x),
 `migrationFailure(error, lockTimeoutMs?)` (the readable error: Postgres message, detail, hint, the failed migration
-and step kind, and for 55P03 who holds the lock and whether a retry is safe), `classifyStatementLock(statement)`.
+and step kind, and for 55P03 whether a retry is safe and a query listing the open transactions of the migrated
+database that may hold the lock, other than the session running it), `classifyStatementLock(statement)`.
 
 ### Errors, constants and types
 

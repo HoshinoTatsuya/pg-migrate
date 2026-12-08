@@ -44,6 +44,20 @@ describe('migrationFailure', () => {
     expect(lines[1]).toContain('FROM pg_stat_activity');
   });
 
+  // A lock on a relation is tagged with its database, while pg_stat_activity lists the whole cluster, and the
+  // operator's own query has xact_start set: without both filters the list leads to terminating the wrong session.
+  // That the query returns the right rows is checked against a server in run-edges.db.spec.ts.
+  it('the 55P03 holder query is limited to this database and leaves out the session that runs it', () => {
+    const database = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+
+    const message = migrationFailure(drizzleFailure(database)).message;
+    const query = /Who holds it \(run in the migrated database\): (SELECT [^;]+);/.exec(message)?.[1];
+
+    expect(query).toMatch(/ FROM pg_stat_activity WHERE /);
+    expect(query).toContain('datname = current_database()');
+    expect(query).toContain('pid <> pg_backend_pid()');
+  });
+
   it('without a caller ceiling: the default ceiling', () => {
     const database = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
 

@@ -501,7 +501,8 @@ export async function migrateTenants(client: Client, migrationsFolder: string, t
 `refuseInvalidIndexes(client, log, schema?, ignore?)`, `refuseSkippedMigrations(client, log, migrationsFolder, journal,
 { allowOutOfOrder? })` (пропуск на 0.45, нарушение порядка на 1.x),
 `migrationFailure(error, lockTimeoutMs?)` (читаемая ошибка: сообщение, detail, hint Postgres, упавшая миграция и вид
-шага, а на 55P03 — кто держит блокировку и безопасен ли повтор), `classifyStatementLock(statement)`.
+шага, а на 55P03 — безопасен ли повтор и запрос, который покажет открытые транзакции мигрируемой базы, способные
+держать блокировку, кроме сессии самого запроса), `classifyStatementLock(statement)`.
 
 ### Ошибки, константы и типы
 

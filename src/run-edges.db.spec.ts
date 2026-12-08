@@ -34,7 +34,8 @@ const CIC = {
  * The migrator on edge cases: a schema creation race, `$1` in
  * a comment of a batched migration, a failure of the journal write and of the INVALID cleanup,
  * a transaction left by a hook, a lock holder in another database, the ceiling hint
- * of a step outside a transaction, cancelling the schema walk, two migrations with one timestamp.
+ * of a step outside a transaction, the holder query of the 55P03 hint, cancelling the schema walk, two migrations
+ * with one timestamp.
  */
 describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
   const { state, log, connect } = migratorDatabase(adminUrl);
@@ -232,6 +233,60 @@ describeDb('runMigrations: edge cases [needs PG_TEST_URL]', () => {
       expect(failure.message).not.toContain('7000 ms');
     } finally {
       await holder.query('ROLLBACK');
+    }
+  });
+
+  // The hint's query is what the operator runs to choose whom to terminate: it is run here as printed, against a
+  // holder in this database, an open transaction in another database and the session running the query itself.
+  it('the 55P03 holder query of the hint lists the holder in this database, not other databases, not itself', async () => {
+    state.folder = writeMigrations([TABLE]);
+    const client = await connect();
+    await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
+    state.folder = writeMigrations([
+      TABLE,
+      { tag: '0001_col', when: BASE + 1000, statements: ['ALTER TABLE big ADD COLUMN note text'] },
+    ]);
+    const other = await createTestDatabase(adminUrl as string);
+    const foreign = new Client({ connectionString: other.url });
+    await foreign.connect();
+    const holder = await connect();
+    const operator = await connect();
+    try {
+      await foreign.query('BEGIN');
+      await foreign.query('SELECT 1');
+      const foreignPid = (await foreign.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]
+        ?.pid;
+      await holder.query('BEGIN');
+      await holder.query("INSERT INTO big VALUES (0, 'holder')");
+      const holderPid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]?.pid;
+      const operatorPid = (await operator.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]
+        ?.pid;
+      const failure = await runMigrations(client, {
+        lockKey: 'k',
+        migrationsFolder: state.folder,
+        log,
+        lockTimeoutMs: 300,
+      }).then(passed, (error: unknown) => error as Error);
+      const query = /Who holds it \(run in the migrated database\): (SELECT [^;]+);/.exec(
+        failure.message,
+      )?.[1];
+      expect(query).toBeDefined();
+
+      const pids = (await operator.query<{ pid: number }>(query as string)).rows.map((row) => row.pid);
+
+      // The fixtures differ: three sessions, three pids, the foreign one really in another database.
+      expect(new Set([foreignPid, holderPid, operatorPid]).size).toBe(3);
+      expect((await foreign.query<{ db: string }>('SELECT current_database() AS db')).rows[0]?.db).not.toBe(
+        (await operator.query<{ db: string }>('SELECT current_database() AS db')).rows[0]?.db,
+      );
+      expect(pids).toContain(holderPid);
+      expect(pids).not.toContain(foreignPid);
+      expect(pids).not.toContain(operatorPid);
+    } finally {
+      await holder.query('ROLLBACK');
+      await foreign.query('ROLLBACK');
+      await foreign.end();
+      await other.drop();
     }
   });
 
