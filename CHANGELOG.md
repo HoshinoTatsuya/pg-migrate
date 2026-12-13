@@ -5,6 +5,11 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.12.1] - 2026-12-13
+
+### Documentation
+- README: the CLI replaces every occurrence of a secret, including inside words of its own messages, so a very short password garbles the text where it matches (safety over readability). No code change.
+
 ## [0.12.0] - 2026-12-08
 
 ### Added
