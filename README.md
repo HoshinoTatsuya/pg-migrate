@@ -349,7 +349,8 @@ in a plain variable and the password in `PGPASSWORD` from a secret store: a URL 
 nothing. In a Kubernetes job put both in `env` from a `secretKeyRef`, not in `args`. Everything the CLI prints (stdout,
 stderr, the report file) passes one scrubber that removes the URL, the password raw, percent-encoded, decoded and
 JSON-escaped, `password=` query values and `PGPASSWORD`; errors are printed by their fields, never as inspected objects, and stack
-traces only with `--debug`. A wrong password, a missing database and a TLS failure are not retried (exit 3 at once);
+traces only with `--debug`. Every occurrence is replaced, including inside words of the CLI's own messages: a very
+short password garbles the text where it matches (safety over readability). A wrong password, a missing database and a TLS failure are not retried (exit 3 at once);
 an unreachable host is retried until `--connect-timeout-ms` (default 60 s). With `sslmode=require` node-postgres 8
 verifies the certificate as `verify-full` does; its multi-line warning becomes one stderr line.
 
