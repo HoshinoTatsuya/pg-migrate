@@ -870,6 +870,10 @@ sh repro/run.sh      # the deploy failures, before and after (repro/README.md)
 проверяет, что пароля нет ни в одном выводе и ни в одном файле отчёта, а каждый документ JSON сверяется со схемой из
 пакета.
 
+## Безопасность
+
+Об уязвимостях сообщайте закрыто, как описано в [SECURITY.md](./SECURITY.md); пожалуйста, не открывайте для этого публичный issue.
+
 ## Лицензия
 
 [MIT](LICENSE) © 2026 Hoshino Tatsuya

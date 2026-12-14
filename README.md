@@ -873,6 +873,10 @@ lines) install the built `dist/` into a throwaway project and run it as a child 
 role whose password holds reserved URL characters: every run checks that the password appears in no output and no
 report file, and every JSON document is validated against the shipped schema.
 
+## Security
+
+Report vulnerabilities privately, as described in [SECURITY.md](./SECURITY.md); please do not open a public issue for one.
+
 ## License
 
 [MIT](LICENSE) © 2026 Hoshino Tatsuya
