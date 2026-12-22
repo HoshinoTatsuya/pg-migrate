@@ -50,22 +50,41 @@ export function migrationFailure(
     const others = step.tags.filter((tag) => tag !== step?.failedTag);
     lines.push(
       step.tags.length > 1
-        ? `migration: ${step.failedTag ?? `one of ${step.tags.join(', ')}`} (in one transaction` +
-            `${step.failedTag === null ? '' : ` with ${others.join(', ')}`}: all of them rolled back)`
+        ? `migration: ${step.failedTag ?? `one of ${step.tags.join(', ')}`} (in one ${step.endsTransaction ? 'step' : 'transaction'}` +
+            `${step.failedTag === null ? '' : ` with ${others.join(', ')}`}${step.endsTransaction ? '' : ': all of them rolled back'})`
         : `migration: ${step.tags.join(', ')} (${outside ? 'outside a transaction' : 'in a transaction'})`,
     );
   }
+  if (step?.endsTransaction) {
+    lines.push(
+      'a file of this step ends the transaction itself (COMMIT), so what ran before the failure may be committed and ' +
+        'recorded: see what is left with plan before repeating',
+    );
+  }
   if (extra.code === POSTGRES_ERROR_CODE.LOCK_NOT_AVAILABLE) {
-    const done = outside
-      ? 'A step outside a transaction is not rolled back: the statements before the failure stay applied, the migration ' +
-        'is not recorded in the journal; repeating is safe only if its statements are repeatable (IF NOT EXISTS) and the ' +
-        'INVALID indexes left behind are removed'
-      : 'The migration transaction that failed was rolled back entirely; steps applied earlier in this ' +
-        'run stay applied and are recorded in the journal — repeating is safe';
+    const done = step?.recordSql
+      ? 'A step outside a transaction is not rolled back: its statements stay applied'
+      : step?.continues
+        ? 'A step outside a transaction is not rolled back: the statements before the failure stay applied and are recorded ' +
+          'in the journal — repeating continues after them (first remove the INVALID indexes left behind, if any)'
+        : outside
+          ? 'A step outside a transaction is not rolled back: the statements before the failure stay applied, the migration ' +
+            'is not recorded in the journal; repeating is safe only if its statements are repeatable (IF NOT EXISTS) and the ' +
+            'INVALID indexes left behind are removed'
+          : step?.endsTransaction
+            ? 'What the file committed itself stays applied'
+            : 'The migration transaction that failed was rolled back entirely; steps applied earlier in this ' +
+              'run stay applied and are recorded in the journal — repeating is safe';
     lines.push(
       `hint: the migration waited for a lock longer than ${lockTimeoutMs} ms — another transaction holds it ` +
         `(a dump, a psql session, a hung transaction). ${done}. Who holds it (run in the migrated database): ` +
         `${LOCK_HOLDER_CANDIDATES_SQL}; wait for it to end or terminate it and repeat the deploy`,
+    );
+  }
+  if (step?.recordSql !== undefined) {
+    lines.push(
+      'the last statement is applied and could not be recorded in the migrations table, so the next run would repeat it ' +
+        `(and fail, unless it is repeatable). Record it before repeating: ${step.recordSql}`,
     );
   }
   if (step !== undefined && step.leftInvalidIndexes.length > 0) {
@@ -73,7 +92,11 @@ export function migrationFailure(
       `INVALID indexes left: ${step.leftInvalidIndexes.map((index) => `${index.schema}.${index.index} (table ${index.table})`).join(', ')}. ` +
         'A repeat with IF NOT EXISTS would skip them and record the migration as applied; remove them before repeating: ' +
         step.leftInvalidIndexes
-          .map((index) => `DROP INDEX CONCURRENTLY ${quoteIdent(index.schema)}.${quoteIdent(index.index)}`)
+          .map(
+            (index) =>
+              // CONCURRENTLY does not work on the index of a partitioned table.
+              `DROP INDEX ${index.partitioned ? '' : 'CONCURRENTLY '}${quoteIdent(index.schema)}.${quoteIdent(index.index)}`,
+          )
           .join('; ') +
         ' (or the cleanupInvalidIndexes option)',
     );

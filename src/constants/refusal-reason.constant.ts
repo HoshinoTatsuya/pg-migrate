@@ -10,6 +10,8 @@ import { deepFreeze } from '../deep-freeze';
  *  - `skipped`: drizzle-orm 0.45 would skip a migration older than the last applied one;
  *  - `out-of-order`: drizzle-orm 1.x would apply a migration older than the last applied one;
  *  - `journal-rows`: rows of the migrations table that match no migration of the folder;
+ *  - `partially-applied`: a `-- drizzle:no-transaction` migration stopped halfway, and its file changed so that it
+ *    cannot be continued;
  *  - `lock-held-elsewhere`: the lock is taken, but not by this session (a pooler in transaction mode);
  *  - `hook-transaction`: a hook left a transaction open or aborted;
  *  - `phase`: phase contract with earlier migrations not applied;
@@ -23,6 +25,7 @@ export const REFUSAL_REASON = {
   skipped: 'skipped',
   outOfOrder: 'out-of-order',
   journalRows: 'journal-rows',
+  partiallyApplied: 'partially-applied',
   lockHeldElsewhere: 'lock-held-elsewhere',
   hookTransaction: 'hook-transaction',
   phase: 'phase',

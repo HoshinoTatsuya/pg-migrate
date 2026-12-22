@@ -20,6 +20,28 @@ const migration = (tag: string, when: number, header = ''): PendingMigration => 
 });
 
 describe('migration file header', () => {
+  it("drizzle's own directive counts on the first line only; pg-migrate lines may follow it", () => {
+    const text = '-- drizzle:no-transaction\nCREATE INDEX CONCURRENTLY i ON t (a)';
+    expect(readDirectives('a', text)).toMatchObject({ kind: 'no-transaction', drizzleNoTransaction: true });
+    expect(readDirectives('a', `  ${text.replace('\n', ' \r\n')}`).kind).toBe('no-transaction');
+    expect(
+      readDirectives(
+        'a',
+        '-- drizzle:no-transaction\n-- pg-migrate:phase=contract\nDROP INDEX CONCURRENTLY i',
+      ),
+    ).toMatchObject({ kind: 'no-transaction', phase: 'contract' });
+    // As in drizzle: another line first, or other text on the line, and it is an ordinary comment.
+    expect(readDirectives('a', `\n${text}`).kind).toBe('transaction');
+    expect(readDirectives('a', `-- a note\n${text}`).kind).toBe('transaction');
+    expect(readDirectives('a', '-- drizzle:no-transactions\nSELECT 1').kind).toBe('transaction');
+    expect(() => readDirectives('a', `-- pg-migrate:phase=expand\n${text}`)).toThrow(
+      /only as the first line/,
+    );
+    expect(() => readDirectives('a', '-- drizzle:no-transaction\n-- pg-migrate:batched\nUPDATE x')).toThrow(
+      'mutually exclusive',
+    );
+  });
+
   it('kind, batches and phase; no header means a transaction', () => {
     expect(readDirectives('a', 'CREATE TABLE x ()')).toEqual({
       kind: STEP_KIND.transaction,

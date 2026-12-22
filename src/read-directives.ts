@@ -1,3 +1,4 @@
+import { DRIZZLE_NO_TRANSACTION_DIRECTIVE } from './constants/drizzle-no-transaction-directive.constant';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { MIGRATION_DIRECTIVE } from './constants/migration-directive.constant';
 import { MIGRATION_PHASE } from './constants/migration-phase.constant';
@@ -12,6 +13,10 @@ import type { MigrationPhase } from './types/migration-phase.type';
  * Migration file header: `-- pg-migrate:…` lines consecutive from the first one. Empty
  * lines and ordinary comments end the header. An unknown directive,
  * parameter or value is a refusal naming the file.
+ *
+ * drizzle's own `-- drizzle:no-transaction` (drizzle-orm 1.0.0-rc.7 and later) is read by drizzle's rule: only as
+ * the first line of the file. `-- pg-migrate:…` lines may follow it. Below them it is a refusal: drizzle would
+ * ignore it there, and the migration would run in a transaction against what its author wrote.
  */
 export function readDirectives(tag: string, text: string): MigrationDirectives {
   let kind: MigrationDirectives['kind'] = STEP_KIND.transaction;
@@ -19,11 +24,20 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
   let pauseMs: number | undefined;
   let maxBatches: number | undefined;
   let phase: MigrationPhase | undefined;
+  let drizzleNoTransaction = false;
   const fail = (line: string, why: string): never => {
     throw new RefusalError(REFUSAL_REASON.folder, `migration ${tag}: "${line}" — ${why}`);
   };
-  for (const raw of text.split(/\r?\n/)) {
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
+    if (line === DRIZZLE_NO_TRANSACTION_DIRECTIVE) {
+      if (index > 0) {
+        fail(line, 'drizzle reads it only as the first line of the file; move it there');
+      }
+      kind = STEP_KIND.noTransaction;
+      drizzleNoTransaction = true;
+      continue;
+    }
     if (!line.startsWith(MIGRATION_DIRECTIVE.prefix)) {
       break;
     }
@@ -91,7 +105,12 @@ export function readDirectives(tag: string, text: string): MigrationDirectives {
     batchSize ??= MIGRATE_DEFAULTS.BATCH_SIZE;
     pauseMs ??= MIGRATE_DEFAULTS.BATCH_PAUSE_MS;
   }
-  return maxBatches === undefined
-    ? { kind, batchSize, pauseMs, phase }
-    : { kind, batchSize, pauseMs, maxBatches, phase };
+  return {
+    kind,
+    batchSize,
+    pauseMs,
+    ...(maxBatches === undefined ? {} : { maxBatches }),
+    ...(drizzleNoTransaction ? { drizzleNoTransaction } : {}),
+    phase,
+  };
 }

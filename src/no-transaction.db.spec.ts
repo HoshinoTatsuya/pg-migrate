@@ -68,6 +68,23 @@ describeDb(
         )
       ).rows.length > 0;
 
+    it("drizzle's own first line (-- drizzle:no-transaction) runs the file outside a transaction on both lines", async () => {
+      const client = await connect();
+      state.folder = writeMigrations([
+        TABLE,
+        {
+          ...CIC,
+          statements: ['-- drizzle:no-transaction\nCREATE INDEX CONCURRENTLY big_name_idx ON big (name)'],
+        },
+      ]);
+      const report = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
+      expect(report.steps.map((step) => step.kind)).toEqual(['transaction', 'no-transaction']);
+      expect(await indexValidity(client, 'big_name_idx')).toBe(true);
+      expect(await journalTags(client)).toHaveLength(2);
+      const again = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
+      expect(again.steps).toEqual([]);
+    });
+
     it('a writer holds the table, CIC refused at the ceiling, repeat enabled: refusal with INVALID in the text, nothing in the journal', async () => {
       const client = await connect();
       await withTable(client, CIC);

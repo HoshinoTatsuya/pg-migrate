@@ -36,6 +36,11 @@ export function formatMigrationPlan(plan: MigrationPlan): string[] {
       `step ${index + 1} (${step.kind}): ${step.migrations.map((migration) => migration.tag).join(', ')}`,
     );
     for (const migration of step.migrations) {
+      if (migration.appliedStatements !== undefined) {
+        lines.push(
+          `  ${migration.tag}: partially applied, continues after statement ${migration.appliedStatements}`,
+        );
+      }
       for (const statement of migration.statements) {
         const text = withoutLeadingComments(statement.text).replace(/\s+/g, ' ');
         const flags = [

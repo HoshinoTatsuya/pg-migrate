@@ -6,6 +6,7 @@ import { applyMigrations } from './apply-migrations';
 import { cleanupSession } from './cleanup-session';
 import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { STEP_KIND } from './constants/step-kind.constant';
+import { halfwayIndexes } from './halfway-indexes';
 import { isLockTimeout } from './is-lock-timeout';
 import { migrationFailure } from './migration-failure';
 import { migrationRunError } from './migration-run-error';
@@ -112,8 +113,9 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
           }
         };
         const refuseInvalid = async (): Promise<void> => {
+          const halfway = await halfwayIndexes(client, folder, settings.journal);
           for (const schema of invalidIndexSchemas) {
-            await refuseInvalidIndexes(client, announceOnce, schema, settings.ignoreInvalidIndexes);
+            await refuseInvalidIndexes(client, announceOnce, schema, settings.ignoreInvalidIndexes, halfway);
           }
         };
         await refuseInvalid();
@@ -178,7 +180,9 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
               step?.kind === STEP_KIND.noTransaction
                 ? settings.noTransactionLockTimeoutMs
                 : settings.lockTimeoutMs;
-            if (attempt >= settings.attempts || !isLockTimeout(error) || leftInvalid) {
+            // Applied and not recorded: a repeat would run that statement again.
+            const unrecorded = step?.recordSql !== undefined;
+            if (attempt >= settings.attempts || !isLockTimeout(error) || leftInvalid || unrecorded) {
               const failure = migrationFailure(error, waitedMs);
               progress.wrappers.add(failure);
               throw failure;
@@ -192,9 +196,14 @@ export async function runMigrations(client: Client, options: MigrateOptions): Pr
                 `${waitedMs} ms ` +
                 `(attempt ${attempt} of ${settings.attempts}) — ` +
                 (outside
-                  ? 'step outside a transaction: the statements before the failure stay applied, not recorded in the journal, ' +
-                    'no INVALID indexes left'
-                  : 'its transaction was rolled back entirely') +
+                  ? step.continues
+                    ? 'step outside a transaction: the statements before the failure stay applied and recorded, the repeat ' +
+                      'continues after them, no INVALID indexes left'
+                    : 'step outside a transaction: the statements before the failure stay applied, not recorded in the journal, ' +
+                      'no INVALID indexes left'
+                  : step?.endsTransaction
+                    ? 'a file of the step ends the transaction itself, what it committed stays'
+                    : 'its transaction was rolled back entirely') +
                 `, repeating in ${Math.round(pause)} ms`,
             );
             await abortableDelay(pause, options.signal);

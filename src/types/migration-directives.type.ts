@@ -8,5 +8,7 @@ export interface MigrationDirectives {
   readonly pauseMs: number | undefined;
   /** `batched max=N`: at most N runs of each statement, the final empty one included; unset: no cap. */
   readonly maxBatches?: number | undefined;
+  /** The file starts with drizzle's own `-- drizzle:no-transaction` (then `kind` is `no-transaction`). */
+  readonly drizzleNoTransaction?: true | undefined;
   readonly phase: MigrationPhase | undefined;
 }

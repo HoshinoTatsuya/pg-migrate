@@ -118,8 +118,8 @@ describe('matchLegacyRows: drizzle 1.x upgrade rules', () => {
     expect(
       matchLegacyRows(
         [
-          { id: 1, hash: 'h-a', createdAt: String(SECOND + 999), name: null },
-          { id: 2, hash: 'h-b', createdAt: String(SECOND + 1000), name: null },
+          { id: 1, hash: 'h-a', createdAt: String(SECOND + 999), name: null, appliedStatements: null },
+          { id: 2, hash: 'h-b', createdAt: String(SECOND + 1000), name: null, appliedStatements: null },
         ],
         migrations,
       ),
@@ -135,7 +135,7 @@ describe('matchLegacyRows: drizzle 1.x upgrade rules', () => {
   it('one migration in that second is taken whatever the hash (an edited file keeps its name)', () => {
     expect(
       matchLegacyRows(
-        [{ id: 7, hash: 'old-text', createdAt: String(SECOND), name: null }],
+        [{ id: 7, hash: 'old-text', createdAt: String(SECOND), name: null, appliedStatements: null }],
         [local('20231114221320_a', SECOND, 'new-text')],
       ).matched,
     ).toEqual([{ id: 7, name: '20231114221320_a', hash: 'old-text' }]);
@@ -146,8 +146,8 @@ describe('matchLegacyRows: drizzle 1.x upgrade rules', () => {
     expect(
       matchLegacyRows(
         [
-          { id: 1, hash: 'h-b', createdAt: String(SECOND), name: null },
-          { id: 2, hash: 'h-x', createdAt: String(SECOND), name: null },
+          { id: 1, hash: 'h-b', createdAt: String(SECOND), name: null, appliedStatements: null },
+          { id: 2, hash: 'h-x', createdAt: String(SECOND), name: null, appliedStatements: null },
         ],
         twins,
       ),
@@ -159,8 +159,8 @@ describe('matchLegacyRows: drizzle 1.x upgrade rules', () => {
     expect(
       matchLegacyRows(
         [
-          { id: 1, hash: 'h-a', createdAt: String(SECOND + 60_000), name: null },
-          { id: 2, hash: 'h-z', createdAt: String(SECOND + 60_000), name: null },
+          { id: 1, hash: 'h-a', createdAt: String(SECOND + 60_000), name: null, appliedStatements: null },
+          { id: 2, hash: 'h-z', createdAt: String(SECOND + 60_000), name: null, appliedStatements: null },
         ],
         migrations,
       ),

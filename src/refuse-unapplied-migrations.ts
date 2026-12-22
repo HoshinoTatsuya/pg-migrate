@@ -1,6 +1,7 @@
 import type { Client } from 'pg';
 
 import { DRIZZLE_LINE } from './constants/drizzle-line.constant';
+import { refuseHalfwayRows } from './refuse-halfway-rows';
 import { refuseOutOfOrder } from './refuse-out-of-order';
 import { refuseSkippedInJournal } from './refuse-skipped-in-journal';
 import type { AppliedByName } from './types/applied-by-name.type';
@@ -20,6 +21,7 @@ export async function refuseUnappliedMigrations(
   allowOutOfOrder: boolean,
 ): Promise<AppliedByName | undefined> {
   if (folder.line === DRIZZLE_LINE.v045) {
+    await refuseHalfwayRows(client, journal);
     await refuseSkippedInJournal(client, log, folder, journal);
     return undefined;
   }

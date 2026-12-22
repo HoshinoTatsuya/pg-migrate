@@ -5,4 +5,6 @@ export interface JournalRow {
   /** `created_at` as text: a bigint of milliseconds. */
   readonly createdAt: string | null;
   readonly name: string | null;
+  /** `applied_statements` as stored (JSON text); `null` when applied in full or in a table without the column. */
+  readonly appliedStatements: string | null;
 }

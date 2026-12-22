@@ -5,6 +5,52 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.13.0] - 2026-12-22
+
+Compatibility with the migrations table and the no-transaction migrations of drizzle-orm 1.0.0-rc.7. Upgrade
+pg-migrate **before** drizzle-orm: see the first entry under "Fixed". rc.7 is not on npm yet, so this is tested
+against its source (the `rc7` branch, read 2026-12-22), not against the package.
+
+### Fixed
+
+- A migration that drizzle-orm rc.7 left halfway (its row has `applied_statements`) was read as applied: the run
+  reported "nothing to apply" and the remaining statements were silently skipped. It is now pending and continued after
+  the applied statements. Refused before any change, with the new reason `partially-applied`: an applied statement
+  that was edited since, or a file that no longer starts with `-- drizzle:no-transaction`. An `applied_statements`
+  value that is not a list of hashes is a refusal too (`journal-rows`).
+- With drizzle-orm rc.7, which applies every migration in its own transaction, a failed step would have kept its
+  earlier migrations while the error said "all of them rolled back". The step is now one transaction on every version.
+- A step with a file that ends the transaction itself (`COMMIT`) is applied as drizzle applies it, and its failure no
+  longer claims "all of them rolled back": what the file committed stays, and the error says so.
+- An order check that ignored halfway rows would have let an older migration run before the rest of the halfway one.
+- On drizzle-orm 0.45, after a rollback from 1.0.0-rc.7 or later, a halfway row is a refusal (`partially-applied`): 0.45
+  takes it as applied.
+- INVALID indexes left by a failure: for the index of a partitioned table the message prints `DROP INDEX` without
+  `CONCURRENTLY`, which Postgres does not accept there.
+
+### Added
+
+- `-- drizzle:no-transaction` as the first line of a migration runs it outside a transaction, as
+  `-- pg-migrate:no-transaction` does; before, `CREATE INDEX CONCURRENTLY` in such a file failed with 25001. On
+  drizzle-orm 1.x, when the table has drizzle's `applied_statements` column, every finished statement is recorded in
+  drizzle's own format, so drizzle can continue what pg-migrate started and the other way round.
+- `MigrationPlan`: `appliedStatements` of a migration that stopped halfway; `statements` lists the ones left.
+- The INVALID-index refusal prints `DROP INDEX` instead of `REINDEX` for an index that the next statement of a halfway
+  migration builds: after a rebuild that statement would fail with "already exists" on every run.
+- `MigrationStepError.continues`: the step recorded its statements, and a repeat continues after them;
+  `recordSql`: the last statement was applied and could not be recorded, with the command that records it;
+  `endsTransaction`: a file of the step has its own `COMMIT`.
+- The INVALID index of a partitioned table (`CREATE INDEX … ON ONLY`) created by a migration that stopped halfway is a log
+  line, not a refusal: the statements that are left attach the partitions.
+
+### Changed
+
+- `-- drizzle:no-transaction` below a `-- pg-migrate:` line is a refusal: drizzle ignores it there.
+
+### Migration
+
+Nothing to change in code. A `switch` over `REFUSAL_REASON` gets one more value, `partially-applied`.
+
 ## [0.12.2] - 2026-12-14
 
 ### Documentation

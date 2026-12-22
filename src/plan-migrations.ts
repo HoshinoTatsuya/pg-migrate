@@ -23,7 +23,7 @@ import type { PlanOptions } from './types/plan-options.type';
  * `outOfOrder` names the pending migrations older than the last applied one, which `runMigrations` refuses
  * without `allowOutOfOrder`; `edited` names the applied migrations whose text changed since (or a folder of
  * another application with the same timestamps): nothing is pending for them, the database matches the old
- * text. The basis of a CI "dangerous migration" check.
+ * text. A migration an earlier run left halfway lists only its remaining statements. The basis of a CI "dangerous migration" check.
  */
 export async function planMigrations(client: Client, options: PlanOptions): Promise<MigrationPlan> {
   try {
@@ -38,12 +38,11 @@ export async function planMigrations(client: Client, options: PlanOptions): Prom
       phase: options.phase,
       line: folder.line,
     });
-    const outOfOrder =
-      folder.line === DRIZZLE_LINE.v1
-        ? outOfOrderMigrations(folder, (await appliedByName(client, folder, journal)).applied).late.map(
-            (migration) => migration.tag,
-          )
-        : [];
+    let outOfOrder: string[] = [];
+    if (folder.line === DRIZZLE_LINE.v1) {
+      const { applied, partial } = await appliedByName(client, folder, journal);
+      outOfOrder = outOfOrderMigrations(folder, applied, partial).late.map((migration) => migration.tag);
+    }
     const edited = (await editedMigrations(client, folder, journal)).map((migration) => migration.tag);
     return {
       steps: steps.map((step) => ({
@@ -52,7 +51,9 @@ export async function planMigrations(client: Client, options: PlanOptions): Prom
           tag: migration.tag,
           when: migration.file.folderMillis,
           phase: migration.directives.phase,
+          ...(migration.resume === undefined ? {} : { appliedStatements: migration.resume.applied }),
           statements: migration.file.sql
+            .slice(migration.resume?.applied ?? 0)
             // A chunk of comments only (a header followed by a statement-breakpoint) runs nothing.
             .filter((statement) => sqlWithoutLiterals(statement).trim() !== '')
             .map((statement) => ({ text: statement.trim(), lock: classifyStatementLock(statement) })),

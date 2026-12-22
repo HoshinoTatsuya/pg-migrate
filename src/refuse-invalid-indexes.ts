@@ -5,9 +5,11 @@ import { MIGRATE_DEFAULTS } from './constants/migrate-defaults.constant';
 import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { hiddenIndexBuilds } from './hidden-index-builds';
 import { listInvalidIndexes } from './list-invalid-indexes';
+import { partitionedIndexAdvice } from './partitioned-index-advice';
 import { qualifiedIndexName } from './qualified-index-name';
 import { quoteIdent } from './quote-ident';
 import { RefusalError } from './refusal.error';
+import type { HalfwayIndexes } from './types/halfway-indexes.type';
 
 /**
  * Refuses the deploy on an INVALID index of the schema, BEFORE any change.
@@ -24,7 +26,9 @@ import { RefusalError } from './refusal.error';
  *  - an index listed in `ignore` (`schema.index`): a line, no refusal.
  * The index of a partitioned table created `ON ONLY` is INVALID until every partition has an index
  * attached to it; it is refused (an upsert through the parent answers 42P10 too), with the ATTACH
- * commands instead of REINDEX, which does not validate it. Any other INVALID index is a real one; it is
+ * commands instead of REINDEX, which does not validate it. Unless a halfway migration
+ * created it and still has to attach the partitions (`halfway.built`): then a line. An index in `halfway.remaining` is
+ * built by a statement the next run repeats: it is dropped. Any other INVALID index is a real one; it is
  * rebuilt, not dropped (DROP would silently remove the constraint).
  */
 export async function refuseInvalidIndexes(
@@ -32,6 +36,7 @@ export async function refuseInvalidIndexes(
   log: (line: string) => void,
   schema: string = MIGRATE_DEFAULTS.SCHEMA,
   ignore: readonly string[] = [],
+  halfway: HalfwayIndexes | undefined = undefined,
 ): Promise<void> {
   const rows = await listInvalidIndexes(client, [schema]);
   const qualified = (index: string): string => `${quoteIdent(schema)}.${quoteIdent(index)}`;
@@ -49,6 +54,11 @@ export async function refuseInvalidIndexes(
       );
     } else if (ignore.includes(qualifiedIndexName(row))) {
       log(`index ${row.index} (${row.table}) is INVALID and listed in ignoreInvalidIndexes: not refused`);
+    } else if (row.partitioned && halfway?.built.has(qualifiedIndexName(row)) === true) {
+      log(
+        `index ${row.index} (${row.table}) is INVALID until its partitions are attached, and a migration that stopped halfway ` +
+          'created it: not refused, the migration continues',
+      );
     } else {
       broken.push(row);
     }
@@ -56,8 +66,9 @@ export async function refuseInvalidIndexes(
   if (broken.length === 0) {
     return;
   }
-  const plain = broken.filter((row) => !row.partitioned);
-  const partitioned = broken.filter((row) => row.partitioned);
+  const again = broken.filter((row) => halfway?.remaining.has(qualifiedIndexName(row)) === true);
+  const plain = broken.filter((row) => !row.partitioned && !again.includes(row));
+  const partitioned = broken.filter((row) => row.partitioned && !again.includes(row));
   const unique = broken.filter((row) => row.unique).map((row) => row.index);
   const nonUnique = broken.filter((row) => !row.unique).map((row) => row.index);
   const hidden = await hiddenIndexBuilds(client);
@@ -77,30 +88,28 @@ export async function refuseInvalidIndexes(
           // With the schema and quoting: the command is copied into psql as is, and
           // search_path there may not contain the service schema.
           plain.map((row) => `REINDEX INDEX CONCURRENTLY ${qualified(row.index)}`).join('; ') +
-          '. ' +
-          (plain.some((row) => row.unique)
-            ? 'A unique index will not rebuild while the table has duplicates of its key: ' +
-              // The planner looks for duplicates through the live index and does not see them: search without indexes.
-              'find them first with SET enable_indexscan = off. '
-            : '')
+          '. '
         : '') +
-      partitioned
-        .map(
-          (row) =>
-            `${row.index} is the index of partitioned table ${row.table} (CREATE INDEX … ON ONLY): it stays INVALID until ` +
-            'every partition has an index attached to it, and REINDEX does not change that. ' +
-            (row.unattachedPartitions.length > 0
-              ? `Partitions without one: ${row.unattachedPartitions.join(', ')}; for each, CREATE INDEX CONCURRENTLY on the ` +
-                `partition, then ALTER INDEX ${qualified(row.index)} ATTACH PARTITION <that index>. `
-              : 'Every partition has one attached, so one of those is INVALID itself: rebuild it first. ') +
-            'To deploy while this is in progress, list it in ignoreInvalidIndexes. ',
-        )
-        .join('') +
+      (again.length > 0
+        ? `${again.map((row) => row.index).join(', ')}: left by the statement of a migration that stopped halfway, and the next ` +
+          'run repeats that statement, so drop the index instead of rebuilding it (outside a transaction): ' +
+          again
+            // CONCURRENTLY does not work on the index of a partitioned table.
+            .map((row) => `DROP INDEX ${row.partitioned ? '' : 'CONCURRENTLY '}${qualified(row.index)}`)
+            .join('; ') +
+          '. '
+        : '') +
+      ([...plain, ...again].some((row) => row.unique)
+        ? 'A unique index will not rebuild while the table has duplicates of its key: ' +
+          // The planner looks for duplicates through the live index and does not see them: search without indexes.
+          'find them first with SET enable_indexscan = off. '
+        : '') +
+      partitioned.map(partitionedIndexAdvice).join('') +
       (hidden.length > 0
         ? `Sessions ${hidden.join(', ')} are building indexes this role cannot see (pg_stat_progress_create_index needs ` +
           'pg_read_all_stats): if a listed index is theirs, wait for the build to finish. '
         : '') +
-      'Every deploy stops here until each listed index is rebuilt, or listed in ignoreInvalidIndexes (schema.index) ' +
+      'Every deploy stops here until each listed index is rebuilt (or dropped, where it says so), or listed in ignoreInvalidIndexes (schema.index) ' +
       'if it has to stay as it is for now. An index another session is building right now is not refused.',
   );
 }

@@ -3,8 +3,10 @@ import type { Client } from 'pg';
 import { appliedByName } from './applied-by-name';
 import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { editedByName } from './edited-by-name';
+import { migrationDirectives } from './migration-directives';
 import { outOfOrderMigrations } from './out-of-order-migrations';
 import { RefusalError } from './refusal.error';
+import { resumePoint } from './resume-point';
 import type { AppliedByName } from './types/applied-by-name.type';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
@@ -21,6 +23,10 @@ import type { MigrationsFolder } from './types/migrations-folder.type';
  * rolled-back version of the service) whose hash is a folder migration not applied by name: drizzle 1.x
  * ignores such rows and would apply that migration a second time. An applied migration whose file changed
  * since (same name, different hash) is a log line: drizzle does not repeat it.
+ *
+ * A migration that stopped halfway (`-- drizzle:no-transaction`, drizzle-orm rc.7 and later) is continued: a log
+ * line says from where, and a file it cannot be continued with is a refusal here, before any change
+ * (`resumePoint`). One that is not in the folder is a log line: nothing can finish it from here.
  */
 export async function refuseOutOfOrder(
   client: Client,
@@ -57,16 +63,34 @@ export async function refuseOutOfOrder(
         'drizzle will not repeat them, the database matches the previous text (plan lists them as edited)',
     );
   }
-  const { late, last } = outOfOrderMigrations(folder, state.applied);
+  for (const [name, partial] of state.partial) {
+    const migration = folder.migrations.find((item) => item.tag === name);
+    if (migration === undefined) {
+      log(
+        `migration ${name} is partially applied (${table} id ${partial.id}) and is not in the folder: not continued`,
+      );
+      continue;
+    }
+    const applied = resumePoint(migration, migrationDirectives(migration), partial, table);
+    log(
+      `migration ${name} is partially applied: to be continued after statement ${applied} of ${migration.file.sql.length}`,
+    );
+  }
+  const { late, last } = outOfOrderMigrations(folder, state.applied, state.partial);
   if (late.length > 0 && last !== undefined) {
     const names = late.map((migration) => migration.tag).join(', ');
+    const halfway = late.map((migration) => migration.tag).filter((tag) => state.partial.has(tag));
     if (!allowOutOfOrder) {
       throw new RefusalError(
         REFUSAL_REASON.outOfOrder,
-        `migrations ${names} are older than the last applied one (${last.tag}), and the table ${table} does not have ` +
-          'them: drizzle-orm 1.x would apply them now, out of order, without a warning. Usually this is a migration from ' +
+        `migrations ${names} are older than the last applied one (${last.tag}), and the table ${table} does not record ` +
+          'them as applied: drizzle-orm 1.x would apply them now, out of order, without a warning. Usually this is a migration from ' +
           'a branch merged after a newer one. If it does not depend on the newer migrations and they do not depend on it, ' +
-          `run with allowOutOfOrder: true; otherwise give it a timestamp after ${last.tag} (rename its folder)`,
+          `run with allowOutOfOrder: true; otherwise give it a timestamp after ${last.tag} (rename its folder)` +
+          (halfway.length === 0
+            ? ''
+            : `. Do not rename ${halfway.join(', ')}: it is partially applied, its row is found by the folder name, and under ` +
+              'a new name it would start over; allowOutOfOrder: true continues it'),
       );
     }
     log(`applying out of order (allowOutOfOrder): ${names} — older than the last applied ${last.tag}`);

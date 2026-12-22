@@ -10,6 +10,11 @@ export interface MigrationPlan {
       readonly tag: string;
       readonly when: number;
       readonly phase: MigrationPhase | undefined;
+      /**
+       * Set when an earlier run stopped halfway (`-- drizzle:no-transaction`): how many first statements are
+       * applied. `statements` are the ones left.
+       */
+      readonly appliedStatements?: number;
       readonly statements: ReadonlyArray<{ readonly text: string; readonly lock: StatementLock }>;
     }>;
   }>;
