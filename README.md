@@ -14,9 +14,13 @@ anything.
 From the command line (CI, a Kubernetes job, a release phase), with the connection URL in `DATABASE_URL`:
 
 ```sh
-npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npm i -D @hoshinotatsuya/pg-migrate
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 ```
+
+`drizzle-orm` and `pg` are peer dependencies: the ones your project already has are used. Do not list them in this
+command: `npm i -D` moves them from `dependencies` to `devDependencies`, and an image built with `--omit=dev` is left
+without them. If the migration itself runs in such an image, install pg-migrate without `-D`.
 
 Exit codes say what happened (0 done, 3 cannot connect, 4 lock wait exceeded, 5 refused before any change,
 6 failed with the applied steps reported, 7 outcome unknown, …), and `--json-file` writes a versioned JSON report
@@ -64,10 +68,10 @@ or source (read 2026-12-07; drizzle-kit 0.31.11):
 | [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | drizzle's CLI: reads the folder and the migrations table, applies what's new | no extra dependency; since 0.31.11, `drizzle-kit check` warns about journal timestamps that can cause a skip (a warning: the exit code does not change), and it exits 1 when two snapshots point to the same parent; drizzle-kit 1.0's `check` and `generate` refuse branch migrations whose changes do not commute ("Conflicting migrations detected", `generate --fix-conflicts`) | the same migrator as `migrate()` (with the `pg` driver, drizzle-kit 0.31.11 imports it from `drizzle-orm/node-postgres/migrator`), so the rows of the first table apply to it too; `repro/5-drizzle-kit-migrate.mjs` runs two of them through `drizzle-kit migrate` 0.31.11 and 1.0.0-rc.6 (two runs at once, a migration merged late) with the same outcomes |
 | [squawk](https://squawkhq.com/docs/) | a linter for migration SQL, usually run on pull requests | dozens of rules checked before anything runs, such as `require-concurrent-index-creation`, `adding-not-nullable-field` and [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) | complements it: lint drizzle-kit's `.sql` files with squawk in CI, run them with pg-migrate on deploy. Two rules need a decision: `require-lock-timeout` flags every file without its own `SET lock_timeout` (with pg-migrate the runner sets it, so turn the rule off), and [`prefer-robust-stmts`](https://squawkhq.com/docs/prefer-robust-stmts) asks for `IF NOT EXISTS`, which is safe for a `CONCURRENTLY` build only because pg-migrate checks, before it records the step, that an index Postgres skipped by name is valid and has the statement's definition |
 | [pgroll](https://github.com/xataio/pgroll) | zero-downtime, reversible migrations: views serve the old and the new schema at the same time, with `start`, `complete` and `rollback` | real zero-downtime column changes and instant rollback, which pg-migrate's expand/contract phases leave to you; `lock_timeout` by default (500 ms, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); batched backfills | keeps drizzle-kit as the generator, per pgroll's [ORM guide](https://github.com/xataio/pgroll/blob/main/docs/guides/orms.mdx): each generated `.sql` file is translated with [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx), and pgroll applies its own files, not the folder |
-| [Atlas](https://atlasgo.io/versioned/apply) | schema-as-code and versioned migrations; the drizzle documentation lists it as [option 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, then Atlas) | `migrate apply` takes an advisory lock (a second run waits up to `--lock-timeout`, 10 s by default, then fails); `-- atlas:txmode none` per file for `CONCURRENTLY`; refuses a file older than the last applied one by default (`--exec-order linear`); `atlas migrate lint` | replaces the folder: Atlas plans from the schema drizzle-kit exports and applies its own migration directory |
+| [Atlas](https://atlasgo.io/versioned/apply) | schema-as-code and versioned migrations; the drizzle documentation lists it as [option 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, then Atlas) | `migrate apply` takes an advisory lock (a second run waits up to `--lock-timeout`, 10 s by default, then fails); `-- atlas:txmode none` per file for `CONCURRENTLY`; refuses a file older than the last applied one by default (`--exec-order linear`); `atlas migrate lint` (part of the paid [Atlas Pro](https://atlasgo.io/versioned/lint)) | replaces the folder: Atlas plans from the schema drizzle-kit exports and applies its own migration directory |
 | [reshape](https://github.com/fabianlindfors/reshape) | the same model as pgroll: views and triggers keep the old and the new schema usable during a rollout, with `migration start`, `complete` and `abort`; migrations in TOML or JSON | zero-downtime schema changes, as with pgroll | replaces the folder with its own migration files |
 | [graphile-migrate](https://github.com/graphile/migrate) | roll-forward SQL migrations with `current.sql`, `watch` and `commit` | fast local iteration; refuses an edited committed migration by hash (pg-migrate only logs an edited one); `--! no-transaction`; `migrate` runs under `pg_try_advisory_lock`, and a second run fails at once ([`src/pgReal.ts`](https://github.com/graphile/migrate/blob/main/src/pgReal.ts)) | replaces drizzle-kit's migrations rather than running them |
-| a few lines around `migrate()` | `pg_advisory_lock` and `SET lock_timeout` in your own deploy script | no dependency at all | enough while no migration needs `CONCURRENTLY` (drizzle up to 1.0.0-rc.6) and branches merge in order; drizzle runs every pending migration in one transaction (from 1.0.0-rc.7 on, each in its own), and nothing in those lines checks INVALID indexes or the order of merged migrations |
+| a few lines around `migrate()` | a loop over `pg_try_advisory_lock` in your own deploy script and `SET LOCAL lock_timeout` in the migration files | no dependency at all | enough while no migration needs `CONCURRENTLY` (drizzle up to 1.0.0-rc.6) and branches merge in order; poll the lock, because a session blocked in `pg_advisory_lock` holds a snapshot, and a `CREATE INDEX CONCURRENTLY` run under that lock deadlocks with it (40P01) and leaves an INVALID index; `SET` without `LOCAL` outlives the migration on a pooled connection; drizzle runs every pending migration in one transaction (from 1.0.0-rc.7 on, each in its own), and nothing in those lines checks INVALID indexes or the order of merged migrations |
 
 A migration lock alone is not new: [Flyway](https://github.com/flyway/flyway/blob/main/flyway-database/flyway-database-postgresql/src/main/java/org/flywaydb/database/postgresql/PostgreSQLAdvisoryLockTemplate.java),
 [Prisma Migrate](https://www.prisma.io/docs/orm/prisma-migrate/workflows/development-and-production) and
@@ -230,10 +234,11 @@ relies on (`migrate` of `drizzle-orm/pg-core`, the migrations table shape) may s
 ## Command line
 
 The package ships a `pg-migrate` bin over the same library: no deploy script to write. Install it next to
-drizzle-orm (as a devDependency, so the lockfile pins it) and run the installed copy:
+drizzle-orm (as a devDependency, so the lockfile pins it; without `-D` if it runs in an image built with `--omit=dev`)
+and run the installed copy:
 
 ```sh
-npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npm i -D @hoshinotatsuya/pg-migrate
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending   # exit 10 when something is pending
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-edited    # exit 10 when an applied migration changed
@@ -857,7 +862,7 @@ Guaranteed:
 Limits:
 
 - the runner needs one session: no transaction-mode poolers (PgBouncer or Odyssey in transaction mode, Supavisor on
-  its transaction port); RDS Proxy pins the session and works;
+  its transaction port); RDS Proxy pins the session, so the lock should hold there (from the AWS documentation, not tested);
 - `lock_timeout` limits the wait for each lock, not how long a lock is held once taken, and applies to each lock
   acquisition separately; `statementTimeoutMs` and `transactionPerMigration` are for that;
 - the INVALID-index check before the run covers `schema`, `migrationsSchema`, the schemas the folder creates and

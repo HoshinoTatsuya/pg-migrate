@@ -5,6 +5,22 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.13.1] - 2026-12-22
+
+Documentation only; the code is the same as in 0.13.0.
+
+### Fixed
+
+- README: the install command listed `drizzle-orm` and `pg`. `npm i -D` moves packages it is given from `dependencies`
+  to `devDependencies`, so an image built with `--omit=dev` was left without them. If you ran it, check your
+  `package.json`. The command now names only pg-migrate.
+- README, "a few lines around `migrate()`": it advised a blocking `pg_advisory_lock`. A session waiting in it holds a
+  snapshot, and a `CREATE INDEX CONCURRENTLY` run under the same lock deadlocks with it (40P01, reproduced on Postgres
+  17.11) and leaves an INVALID index. The advice is now to poll `pg_try_advisory_lock`, as pg-migrate itself does, and to
+  use `SET LOCAL lock_timeout`, since a plain `SET` stays on a pooled connection.
+- README: `atlas migrate lint` is part of the paid Atlas Pro; RDS Proxy is described from the AWS documentation, not
+  from a test.
+
 ## [0.13.0] - 2026-12-22
 
 Compatibility with the migrations table and the no-transaction migrations of drizzle-orm 1.0.0-rc.7. Upgrade

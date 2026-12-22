@@ -13,9 +13,13 @@
 Из командной строки (CI, задание Kubernetes, release-фаза), адрес подключения — в `DATABASE_URL`:
 
 ```sh
-npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npm i -D @hoshinotatsuya/pg-migrate
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 ```
+
+`drizzle-orm` и `pg` — peer-зависимости: используются те, что уже стоят в проекте. Не перечисляйте их в этой команде:
+`npm i -D` перенесёт их из `dependencies` в `devDependencies`, и образ, собранный с `--omit=dev`, останется без них. Если
+сама миграция запускается в таком образе, ставьте pg-migrate без `-D`.
 
 Код выхода говорит, что произошло (0 — готово, 3 — нет подключения, 4 — не дождались лока, 5 — отказ до любых
 изменений, 6 — упало, применённые шаги перечислены, 7 — исход неизвестен, …), а `--json-file` пишет отчёт JSON с
@@ -62,10 +66,10 @@ pg-migrate — исполнитель для готового каталога d
 | [`drizzle-kit migrate`](https://orm.drizzle.team/docs/drizzle-kit-migrate) | CLI drizzle: читает каталог и таблицу миграций, применяет новое | никаких лишних зависимостей; с 0.31.11 `drizzle-kit check` предупреждает о метках времени в журнале, из-за которых миграцию пропустят (это предупреждение: код возврата не меняется), а если два снимка ссылаются на одного родителя, выходит с кодом 1; в drizzle-kit 1.0 `check` и `generate` отказывают на миграциях веток, чьи изменения не коммутируют («Conflicting migrations detected», `generate --fix-conflicts`) | тот же мигратор, что и `migrate()` (с драйвером `pg` drizzle-kit 0.31.11 импортирует его из `drizzle-orm/node-postgres/migrator`), так что строки первой таблицы относятся и к нему; `repro/5-drizzle-kit-migrate.mjs` прогоняет две из них через `drizzle-kit migrate` 0.31.11 и 1.0.0-rc.6 (два прогона разом, поздно влитая миграция) с теми же исходами |
 | [squawk](https://squawkhq.com/docs/) | линтер SQL миграций, обычно на пул-реквестах | десятки правил до того, как что-либо запустится: `require-concurrent-index-creation`, `adding-not-nullable-field`, [`require-lock-timeout`](https://squawkhq.com/docs/require-lock-timeout) и другие | дополняет: squawk проверяет `.sql` от drizzle-kit в CI, pg-migrate применяет их при деплое. Два правила требуют решения: `require-lock-timeout` ругается на каждый файл без своего `SET lock_timeout` (с pg-migrate его ставит исполнитель, правило стоит выключить), а [`prefer-robust-stmts`](https://squawkhq.com/docs/prefer-robust-stmts) советует `IF NOT EXISTS`, и для сборки `CONCURRENTLY` это безопасно только потому, что pg-migrate, прежде чем записать шаг, проверяет, что индекс, пропущенный Postgres по имени, валиден и совпадает с оператором по определению |
 | [pgroll](https://github.com/xataio/pgroll) | миграции без простоя с откатом: представления отдают старую и новую схему одновременно, команды `start`, `complete`, `rollback` | настоящие изменения колонок без простоя и мгновенный откат, которые фазы expand/contract в pg-migrate оставляют вам; `lock_timeout` по умолчанию (500 мс, [`--lock-timeout`](https://github.com/xataio/pgroll/blob/main/docs/cli/README.md)); пакетный бэкфилл | оставляет drizzle-kit генератором, по [гайду pgroll для ORM](https://github.com/xataio/pgroll/blob/main/docs/guides/orms.mdx): каждый сгенерированный `.sql` переводится [`pgroll convert`](https://github.com/xataio/pgroll/blob/main/docs/cli/convert.mdx), и применяет pgroll свои файлы, а не каталог |
-| [Atlas](https://atlasgo.io/versioned/apply) | схема как код и версионированные миграции; документация drizzle называет его [вариантом 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, затем Atlas) | `migrate apply` берёт advisory-лок (второй прогон ждёт до `--lock-timeout`, по умолчанию 10 с, и падает); `-- atlas:txmode none` на файл для `CONCURRENTLY`; по умолчанию отказывает на файле старше последнего применённого (`--exec-order linear`); `atlas migrate lint` | заменяет каталог: Atlas планирует по схеме, которую выгружает drizzle-kit, и применяет свой каталог миграций |
+| [Atlas](https://atlasgo.io/versioned/apply) | схема как код и версионированные миграции; документация drizzle называет его [вариантом 6](https://orm.drizzle.team/docs/migrations) (`drizzle-kit export`, затем Atlas) | `migrate apply` берёт advisory-лок (второй прогон ждёт до `--lock-timeout`, по умолчанию 10 с, и падает); `-- atlas:txmode none` на файл для `CONCURRENTLY`; по умолчанию отказывает на файле старше последнего применённого (`--exec-order linear`); `atlas migrate lint` (входит в платный [Atlas Pro](https://atlasgo.io/versioned/lint)) | заменяет каталог: Atlas планирует по схеме, которую выгружает drizzle-kit, и применяет свой каталог миграций |
 | [reshape](https://github.com/fabianlindfors/reshape) | та же модель, что у pgroll: представления и триггеры держат старую и новую схему рабочими во время выкатки, команды `migration start`, `complete` и `abort`; миграции в TOML или JSON | изменения схемы без простоя, как у pgroll | заменяет каталог своими файлами миграций |
 | [graphile-migrate](https://github.com/graphile/migrate) | SQL-миграции только вперёд, с `current.sql`, `watch` и `commit` | быстрая итерация локально; отказывает, если закоммиченную миграцию изменили (по хешу; pg-migrate в этом случае лишь пишет строку в лог); `--! no-transaction`; `migrate` идёт под `pg_try_advisory_lock`, и второй прогон сразу падает ([`src/pgReal.ts`](https://github.com/graphile/migrate/blob/main/src/pgReal.ts)) | заменяет миграции drizzle-kit, а не запускает их |
-| несколько строк вокруг `migrate()` | `pg_advisory_lock` и `SET lock_timeout` в своём скрипте деплоя | никаких зависимостей | хватает, пока ни одной миграции не нужен `CONCURRENTLY` (drizzle до 1.0.0-rc.6 включительно) и ветки вливаются по порядку; drizzle гонит все ожидающие миграции одной транзакцией (с 1.0.0-rc.7 — каждую в своей), а INVALID-индексы и порядок влитых миграций эти строки не проверяют |
+| несколько строк вокруг `migrate()` | опрос `pg_try_advisory_lock` в своём скрипте деплоя и `SET LOCAL lock_timeout` в файлах миграций | никаких зависимостей | хватает, пока ни одной миграции не нужен `CONCURRENTLY` (drizzle до 1.0.0-rc.6 включительно) и ветки вливаются по порядку; лок именно опрашивайте: сессия, ждущая в `pg_advisory_lock`, держит снимок, и `CREATE INDEX CONCURRENTLY` под этим локом встаёт с ней во взаимную блокировку (40P01) и оставляет INVALID-индекс; `SET` без `LOCAL` переживает миграцию на соединении из пула; drizzle гонит все ожидающие миграции одной транзакцией (с 1.0.0-rc.7 — каждую в своей), а INVALID-индексы и порядок влитых миграций эти строки не проверяют |
 
 Лок миграций сам по себе не новость: [Flyway](https://github.com/flyway/flyway/blob/main/flyway-database/flyway-database-postgresql/src/main/java/org/flywaydb/database/postgresql/PostgreSQLAdvisoryLockTemplate.java),
 [Prisma Migrate](https://www.prisma.io/docs/orm/prisma-migrate/workflows/development-and-production) и
@@ -228,10 +232,11 @@ pg-migrate раньше, чем drizzle-orm до 1.0.0-rc.7. После отка
 ## Командная строка
 
 В пакете есть bin `pg-migrate` поверх той же библиотеки: скрипт деплоя писать не нужно. Поставьте его рядом с
-drizzle-orm (в devDependencies, чтобы версию закрепил lock-файл) и запускайте установленную копию:
+drizzle-orm (в devDependencies, чтобы версию закрепил lock-файл; без `-D`, если он запускается в образе, собранном с
+`--omit=dev`) и запускайте установленную копию:
 
 ```sh
-npm i -D @hoshinotatsuya/pg-migrate drizzle-orm pg
+npm i -D @hoshinotatsuya/pg-migrate
 npx --no-install pg-migrate migrate --folder ./drizzle --lock-key myapp:schema-migrations
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-pending   # exit 10, если что-то не применено
 npx --no-install pg-migrate plan --folder ./drizzle --fail-if-edited    # exit 10, если применённую миграцию изменили
@@ -856,7 +861,7 @@ applied by this run before it and kept: …` вместо `Migrations not applie
 Пределы:
 
 - мигратору нужна одна сессия: пулеры в transaction mode (PgBouncer или Odyssey в transaction mode, Supavisor на его
-  порту transaction mode) не годятся; RDS Proxy закрепляет сессию и работает;
+  порту transaction mode) не годятся; RDS Proxy закрепляет сессию, так что лок должен держаться и там (по документации AWS, не проверялось);
 - `lock_timeout` ограничивает ожидание каждой блокировки, а не то, сколько взятая блокировка держится, и действует на
   каждое взятие отдельно; для этого есть `statementTimeoutMs` и `transactionPerMigration`;
 - проверка INVALID-индексов перед прогоном смотрит `schema`, `migrationsSchema`, схемы, которые создаёт каталог, и
