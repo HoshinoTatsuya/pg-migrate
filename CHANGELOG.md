@@ -55,6 +55,8 @@ against its source (the `rc7` branch, read 2026-12-22), not against the package.
 ### Migration
 
 Nothing to change in code. A `switch` over `REFUSAL_REASON` gets one more value, `partially-applied`.
+- A migration that uses an enum value added by an earlier one pending in the same run fails with "unsafe use of new
+  value", as with drizzle up to 1.0.0-rc.6; rc.7 applies it. Set `transactionPerMigration: true` for that run.
 
 ## [0.12.2] - 2026-12-14
 

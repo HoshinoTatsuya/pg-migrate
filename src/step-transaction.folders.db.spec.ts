@@ -69,8 +69,10 @@ describeDb(
       expect((await client.query('SELECT 1 FROM drizzle.__drizzle_migrations')).rows).toHaveLength(2);
     });
 
-    // Both fail when the step's transaction is a savepoint, or when anything runs in it before the first migration.
-    it('a new enum value used by a later migration, and SET TRANSACTION as the first statement', async () => {
+    // SET TRANSACTION fails when the step's transaction is a savepoint, or when anything runs in it before the first
+    // migration; so does the new enum value on Postgres 17 and later. Before 17 the server refuses a new value of an
+    // enum in the transaction that added it even when the type was created there.
+    it('SET TRANSACTION as the first statement, then a new value of an enum created in the same step', async () => {
       state.folder = writeMigrations([
         {
           tag: 'a',
@@ -84,8 +86,32 @@ describeDb(
         { tag: 'c', statements: ["ALTER TABLE t ALTER COLUMN m SET DEFAULT 'b'"] },
       ]);
       const client = await connect();
-      const report = await runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
-      expect(report.steps.map((step) => step.tags.length)).toEqual([3]);
+      const { rows } = await client.query('SHOW server_version_num');
+      const run = runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log });
+      if (Number(rows[0].server_version_num) < 170_000) {
+        await expect(run).rejects.toThrow(/unsafe use of new value "b"/);
+        expect(await found(client, 'public.t')).toBe(false);
+        return;
+      }
+      expect((await run).steps.map((step) => step.tags.length)).toEqual([3]);
+      expect((await client.query('INSERT INTO t DEFAULT VALUES RETURNING m')).rows).toEqual([{ m: 'b' }]);
+    });
+
+    it('a new value of an enum that already exists, used by a later migration: transactionPerMigration applies it', async () => {
+      state.folder = writeMigrations([
+        { tag: 'b', statements: ["ALTER TYPE mood ADD VALUE 'b'"] },
+        { tag: 'c', statements: ["ALTER TABLE t ALTER COLUMN m SET DEFAULT 'b'"] },
+      ]);
+      const client = await connect();
+      await client.query("CREATE TYPE mood AS ENUM ('a')");
+      await client.query('CREATE TABLE t (m mood)');
+      const options = { lockKey: 'k', migrationsFolder: state.folder, log };
+      const labels = async () =>
+        (await client.query('SELECT unnest(enum_range(NULL::mood))::text AS l')).rows;
+      await expect(runMigrations(client, options)).rejects.toThrow(/unsafe use of new value "b"/);
+      expect(await labels()).toEqual([{ l: 'a' }]);
+      const report = await runMigrations(client, { ...options, transactionPerMigration: true });
+      expect(report.steps.map((step) => step.tags.length)).toEqual([1, 1]);
       expect((await client.query('INSERT INTO t DEFAULT VALUES RETURNING m')).rows).toEqual([{ m: 'b' }]);
     });
 

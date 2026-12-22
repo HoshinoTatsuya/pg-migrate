@@ -217,6 +217,10 @@ its own rule on every version: consecutive pending transactional migrations are 
 applied all or none (a no-transaction or batched migration between them starts a new step), unless `transactionPerMigration` is set. The exception is a step with a file that ends the transaction itself
 (`COMMIT`, usually to get a `CREATE INDEX CONCURRENTLY` out of it): pg-migrate then leaves transactions to drizzle, and
 what was committed before a failure stays, and the error says so.
+One consequence: a value added with `ALTER TYPE … ADD VALUE` can't be used before it is committed, so with the migration
+that uses it pending in the same run, Postgres answers "unsafe use of new value" and the step is rolled back
+(Postgres 17 and later allow it for a type created in the same step). drizzle up to 1.0.0-rc.6 fails the same way; with
+rc.7 it works. Set `transactionPerMigration: true` (`--transaction-per-migration`) for that run.
 
 **drizzle-orm 1.x is a release candidate** (`latest` on npm is still 0.45). The 1.x support is tested against
 1.0.0-rc.6. rc.7 is not published yet: its table and protocol are taken from the source of its branch (read
