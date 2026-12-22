@@ -47,6 +47,11 @@ against its source (the `rc7` branch, read 2026-12-22), not against the package.
 
 - `-- drizzle:no-transaction` below a `-- pg-migrate:` line is a refusal: drizzle ignores it there.
 
+### Known limitation
+
+- `drift` reads drizzle-kit snapshots of version 10. drizzle-kit rc.7 converts the folder to format 11 (`drizzle-kit up`),
+  and `drift` refuses it until that format is supported. `migrate` and `plan` do not read snapshots.
+
 ### Migration
 
 Nothing to change in code. A `switch` over `REFUSAL_REASON` gets one more value, `partially-applied`.

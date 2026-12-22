@@ -867,7 +867,8 @@ Limits:
 - non-transactional and batched steps are not atomic: write them repeatable (the exception is a
   `-- drizzle:no-transaction` file with drizzle-orm 1.0.0-rc.7 and later, which continues where it stopped);
 - drift detection compares DEFAULT presence (not expressions) and constraints by name; on drizzle-kit 1.x folders
-  it reads snapshot version 10 (drizzle-kit 1.0) only;
+  it reads snapshot version 10 (drizzle-kit up to 1.0.0-rc.6) only. drizzle-kit rc.7 moves the folder to format 11, and
+  `drift` refuses such a folder, naming the version; `migrate` and `plan` do not read snapshots;
 - drizzle-orm 1.x support is tested against 1.0.0-rc.6, a release candidate; rc.7 by its source only, until it is
   published;
 - the package is young: public since November 2026, pre-1.0 (a minor release may break the API, see the
