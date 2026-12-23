@@ -11,7 +11,8 @@ import { postgresUrlProblem } from './postgres-url-problem';
  * Refused with `CliUsageError` and without echoing the value: a variable that is unset or empty (an unset
  * GitHub secret expands to an empty string; pg would fall back to localhost and the OS user), a scheme other
  * than `postgres://`/`postgresql://`, a URL that does not parse or has an `@` after the host part (an unencoded
- * `/ ? #` in the password: `postgresUrlProblem`), and in `pgEnv` mode a missing `PGHOST` or `PGDATABASE`.
+ * `/ ? #` in the password: `postgresUrlProblem`), a URL without a host in it or in `?host=` (a socket directory:
+ * `postgres://app@/db?host=/cloudsql/…`), and in `pgEnv` mode a missing `PGHOST` or `PGDATABASE`.
  */
 export function connectionFromEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -31,13 +32,7 @@ export function connectionFromEnv(
     }
     return {
       config: { application_name: applicationName },
-      display: {
-        host: env.PGHOST ?? '',
-        port: Number(env.PGPORT ?? '') || 5432,
-        database: env.PGDATABASE ?? '',
-        user: env.PGUSER ?? env.USER ?? env.USERNAME ?? '',
-        source: 'pg-env',
-      },
+      source: 'pg-env',
     };
   }
   const name = choice.urlEnv ?? 'DATABASE_URL';
@@ -55,31 +50,26 @@ export function connectionFromEnv(
       `${name} is empty (an unset secret in GitHub Actions expands to an empty string)`,
     );
   }
-  const problem = postgresUrlProblem(name, value);
+  // The URL parser refuses a user without a host; node-postgres takes the host from the query.
+  const noHost = /^postgres(?:ql)?:\/\/[^/?#@]*@(?=[/?#]|$)/i;
+  if (noHost.test(value) && !/[?&]host=[^&]/.test(value)) {
+    throw new CliUsageError(
+      `${name} has no host after the "@": name it, or give a socket directory as ?host=/…`,
+    );
+  }
+  const parsable = value.replace(noHost, '$&localhost');
+  const problem = postgresUrlProblem(name, parsable);
   if (problem !== null) {
     throw new CliUsageError(problem);
   }
-  const url = new URL(value);
-  const query = url.searchParams;
-  const decode = (text: string): string => {
-    try {
-      return decodeURIComponent(text);
-    } catch {
-      return text;
-    }
-  };
-  const port = Number(url.port || query.get('port') || env.PGPORT || '5432');
+  const url = new URL(parsable);
+  // The order of node-postgres: the query wins over the authority.
+  const port = Number(url.searchParams.get('port') || url.port || env.PGPORT || '5432');
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
     throw new CliUsageError(`${name} has an invalid port`);
   }
   return {
     config: { connectionString: value, application_name: applicationName },
-    display: {
-      host: decode(url.hostname) || query.get('host') || env.PGHOST || 'localhost',
-      port,
-      database: decode(url.pathname.slice(1)) || query.get('dbname') || env.PGDATABASE || '',
-      user: decode(url.username) || query.get('user') || env.PGUSER || env.USER || env.USERNAME || '',
-      source: name,
-    },
+    source: name,
   };
 }

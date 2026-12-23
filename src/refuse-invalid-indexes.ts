@@ -27,9 +27,9 @@ import type { HalfwayIndexes } from './types/halfway-indexes.type';
  * The index of a partitioned table created `ON ONLY` is INVALID until every partition has an index
  * attached to it; it is refused (an upsert through the parent answers 42P10 too), with the ATTACH
  * commands instead of REINDEX, which does not validate it. Unless a halfway migration
- * created it and still has to attach the partitions (`halfway.built`): then a line. An index in `halfway.remaining` is
- * built by a statement the next run repeats: it is dropped. Any other INVALID index is a real one; it is
- * rebuilt, not dropped (DROP would silently remove the constraint).
+ * created it and still has to attach the partitions (`halfway.built`): then a line. An index in `halfway.remaining` or
+ * `halfway.pending` is built by a statement the next run repeats, which fails if the index exists: it is dropped. Any
+ * other INVALID index is a real one; it is rebuilt, not dropped (DROP would silently remove the constraint).
  */
 export async function refuseInvalidIndexes(
   client: Client,
@@ -67,8 +67,23 @@ export async function refuseInvalidIndexes(
     return;
   }
   const again = broken.filter((row) => halfway?.remaining.has(qualifiedIndexName(row)) === true);
-  const plain = broken.filter((row) => !row.partitioned && !again.includes(row));
-  const partitioned = broken.filter((row) => row.partitioned && !again.includes(row));
+  const pending = broken.filter(
+    (row) => !again.includes(row) && halfway?.pending?.has(qualifiedIndexName(row)) === true,
+  );
+  const alsoExist = new Set(
+    pending.flatMap((row) =>
+      (halfway?.pending?.get(qualifiedIndexName(row))?.alsoExist ?? []).map(
+        (other) => `${quoteIdent(other.schema ?? schema)}.${quoteIdent(other.index)}`,
+      ),
+    ),
+  );
+  const plain = broken.filter((row) => !row.partitioned && !again.includes(row) && !pending.includes(row));
+  const partitioned = broken.filter(
+    (row) => row.partitioned && !again.includes(row) && !pending.includes(row),
+  );
+  // CONCURRENTLY does not work on the index of a partitioned table.
+  const drop = (row: (typeof rows)[number]): string =>
+    `DROP INDEX ${row.partitioned ? '' : 'CONCURRENTLY '}${qualified(row.index)}`;
   const unique = broken.filter((row) => row.unique).map((row) => row.index);
   const nonUnique = broken.filter((row) => !row.unique).map((row) => row.index);
   const hidden = await hiddenIndexBuilds(client);
@@ -93,13 +108,24 @@ export async function refuseInvalidIndexes(
       (again.length > 0
         ? `${again.map((row) => row.index).join(', ')}: left by the statement of a migration that stopped halfway, and the next ` +
           'run repeats that statement, so drop the index instead of rebuilding it (outside a transaction): ' +
-          again
-            // CONCURRENTLY does not work on the index of a partitioned table.
-            .map((row) => `DROP INDEX ${row.partitioned ? '' : 'CONCURRENTLY '}${qualified(row.index)}`)
-            .join('; ') +
+          again.map(drop).join('; ') +
           '. '
         : '') +
-      ([...plain, ...again].some((row) => row.unique)
+      (pending.length > 0
+        ? `${pending.map((row) => `${row.index} (migration ${halfway?.pending?.get(qualifiedIndexName(row))?.tag ?? ''})`).join(', ')}: created ` +
+          'by a migration that is not recorded as applied, with a CREATE INDEX without IF NOT EXISTS, which fails if the index ' +
+          'exists. Drop it instead of rebuilding it (outside a transaction), and the migration builds it again: ' +
+          pending.map(drop).join('; ') +
+          (pending.some((row) => halfway?.pending?.get(qualifiedIndexName(row))?.concurrently === true)
+            ? '. A migration outside a transaction runs again from its first statement: what the statements before that one have ' +
+              'done has to be undone too, or they have to be repeatable'
+            : '') +
+          (alsoExist.size > 0
+            ? `; it also creates indexes that exist, so drop them too: DROP INDEX ${[...alsoExist].join(', ')}`
+            : '') +
+          '. Only if that migration will be recorded without being run (a baseline), rebuild it with REINDEX INDEX CONCURRENTLY. '
+        : '') +
+      ([...plain, ...again, ...pending].some((row) => row.unique)
         ? 'A unique index will not rebuild while the table has duplicates of its key: ' +
           // The planner looks for duplicates through the live index and does not see them: search without indexes.
           'find them first with SET enable_indexscan = off. '

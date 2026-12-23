@@ -5,8 +5,8 @@ import { parseArgs } from 'node:util';
 import type { Client } from 'pg';
 import type { AtomicFile } from '../cli-kit/atomic-file.type';
 import { classifyConnectError } from '../cli-kit/classify-connect-error';
-import type { CliConnection } from '../cli-kit/cli-connection.type';
 import { CliUsageError } from '../cli-kit/cli-usage.error';
+import type { ConnectionDisplay } from '../cli-kit/connection-display.type';
 import { connectionFromEnv } from '../cli-kit/connection-from-env';
 import { createScrubber } from '../cli-kit/create-scrubber';
 import { ENV_NAME } from '../cli-kit/env-name.constant';
@@ -91,7 +91,7 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
     io.stderr(`${logLine(logFormat, 'pg-migrate', level, message, io.now(), scrub)}\n`);
   };
   const state: {
-    connection: CliConnection['display'] | null;
+    connection: ConnectionDisplay | null;
     drizzle: Omit<DrizzleChoice, 'path'> | null;
     folder: string | null;
     journal: { schema: string; table: string; upgraded: boolean } | null;
@@ -462,8 +462,15 @@ export async function runPgMigrateCli(argv: readonly string[], io: PgMigrateCliI
           reportError('connect-failed', kind.reason, message, error, kind.hint),
         );
       }
-      state.connection = connection.display;
-      const shown = connection.display;
+      // What the driver connected with, not a second reading of the URL: a parameter in the query wins over the rest.
+      const shown: ConnectionDisplay = {
+        host: client.host,
+        port: client.port,
+        database: client.database ?? '',
+        user: client.user ?? '',
+        source: connection.source,
+      };
+      state.connection = shown;
       log(
         'info',
         `connected to ${shown.host}:${shown.port}/${shown.database} as ${shown.user} (${shown.source}), ` +

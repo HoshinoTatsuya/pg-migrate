@@ -154,6 +154,33 @@ describeDb('drizzle-orm 0.45: migrations drizzle would skip [needs PG_TEST_URL]'
     expect(await advisoryLocks(client)).toBe(0);
   });
 
+  it('the INVALID index of a skipped migration is dropped, not rebuilt: under a newer timestamp it is built again', async () => {
+    const index = {
+      tag: '0001_idx',
+      when: BASE + 500,
+      statements: [`${NO_TRANSACTION_MARKER}\nCREATE INDEX CONCURRENTLY "a_id_idx" ON "a" ("id")`],
+    };
+    const client = await connect();
+    const deploy = async (): Promise<string> =>
+      runMigrations(client, { lockKey: 'k', migrationsFolder: state.folder, log }).then(
+        () => 'applied',
+        (error: Error) => error.message,
+      );
+    state.folder = writeMigrations([A, B]);
+    expect(await deploy()).toBe('applied');
+    // Built by hand after drizzle skipped the migration, and the build failed.
+    await client.query('CREATE INDEX a_id_idx ON a (id)');
+    await client.query("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'a_id_idx'::regclass");
+    removeFolder(state.folder);
+    state.folder = writeMigrations([A, index, B]);
+    expect(await deploy()).toContain('DROP INDEX CONCURRENTLY "public"."a_id_idx"');
+    await client.query('DROP INDEX a_id_idx');
+    expect(await deploy()).toMatch(/0001_idx .*older than the last applied one/s);
+    removeFolder(state.folder);
+    state.folder = writeMigrations([A, B, { ...index, tag: '0002_idx', when: BASE + 2000 }]);
+    expect(await deploy()).toBe('applied');
+  });
+
   it('the journal in its own schema and table: the skip is visible there too', async () => {
     const journal = { migrationsSchema: 'svc_meta', migrationsTable: 'applied' };
     state.folder = writeMigrations([A, C]);

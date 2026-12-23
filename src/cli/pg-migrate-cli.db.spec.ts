@@ -143,6 +143,22 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       valid(again.report);
     });
 
+    it('a reader that closes the pipe (| head -1) neither stops the migration in the middle nor changes the exit code', async () => {
+      const folder = folderOf([
+        ...THREE.slice(0, 1),
+        // Its line on stderr is written after the pipe is closed, and before the last migration.
+        { tag: '0001_wait', statements: ['-- pg-migrate:no-transaction\nSELECT pg_sleep(1)'] },
+        { tag: '0002_last', statements: ['CREATE TABLE last (id integer)'] },
+      ]);
+      const run = cli.start(['migrate', '--folder', folder, '--lock-key', 'spec', '--json']);
+      await waitUntil('the connected line', async () => run.output.stderr.includes('connected to'));
+      run.child.stderr?.destroy();
+      run.child.stdout?.destroy();
+      expect((await run.done).code).toBe(0);
+      expect(await journalRows()).toBe(3);
+      expect(await cli.query("SELECT to_regclass('last') IS NOT NULL AS there")).toEqual([{ there: true }]);
+    });
+
     it('text mode: the summary on stdout, progress on stderr', async () => {
       const folder = folderOf(THREE.slice(0, 1));
       const result = await cli.run(['migrate', '--folder', folder, '--lock-key', 'spec']);
@@ -672,6 +688,29 @@ describeDb('pg-migrate CLI [needs PG_TEST_URL, the built dist]', () => {
       expect(result.report.error?.message).toContain('(attempt 1, not retried)');
       expect(result.stdout + result.stderr).not.toContain('ffffffffffffffff');
       valid(result.report);
+    });
+
+    it('no password at all: exit 3, auth, one attempt (retrying gets the same answer)', async () => {
+      const url = new URL(state.url);
+      url.password = '';
+      const result = await cli.run([...folderArgs(), '--connect-timeout-ms', '20000'], {
+        env: { DATABASE_URL: url.toString() },
+      });
+      expect([result.code, result.report.error?.reason]).toEqual([3, 'auth']);
+      expect(result.report.error?.message).toContain('(attempt 1, not retried)');
+      expect(result.report.error?.hint).toContain('PGPASSWORD is unset or empty');
+    });
+
+    it('the report names the host the driver connected to: ?host= wins over the host of the URL', async () => {
+      const url = new URL(state.url);
+      const { hostname, port } = url;
+      url.hostname = 'db.example.invalid';
+      url.port = '1';
+      url.searchParams.set('host', hostname);
+      url.searchParams.set('port', port);
+      const result = await cli.run(folderArgs(), { env: { DATABASE_URL: url.toString() } });
+      expect(result.report.connection).toMatchObject({ host: hostname, port: Number(port) });
+      expect(result.stderr).not.toContain('example.invalid');
     });
 
     it('a missing database: exit 3, database-missing, not retried', async () => {

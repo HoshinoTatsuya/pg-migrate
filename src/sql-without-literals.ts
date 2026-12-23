@@ -4,8 +4,9 @@
  * place, a space. It is used to look for what the server sees as code: `$1` in a comment
  * or a string is not a parameter. An unclosed string or comment: the rest up to
  * the end of the text is treated as data (the server rejects such a statement anyway).
+ * `keepIdentifiers`: quoted identifiers stay as they are, to read the names of objects.
  */
-export function sqlWithoutLiterals(text: string): string {
+export function sqlWithoutLiterals(text: string, options: { keepIdentifiers?: boolean } = {}): string {
   let out = '';
   let i = 0;
   const skipTo = (end: number): void => {
@@ -53,7 +54,12 @@ export function sqlWithoutLiterals(text: string): string {
           j += 1;
         }
       }
-      skipTo(Math.min(j, text.length));
+      if (char === '"' && options.keepIdentifiers === true) {
+        out += text.slice(i, j);
+        i = j;
+      } else {
+        skipTo(Math.min(j, text.length));
+      }
       continue;
     }
     if (char === '$' && !/[\p{L}\p{N}_$]/u.test(text[i - 1] ?? '')) {

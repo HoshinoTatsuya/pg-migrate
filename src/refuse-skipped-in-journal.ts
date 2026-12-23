@@ -1,8 +1,10 @@
 import type { Client } from 'pg';
 import { REFUSAL_REASON } from './constants/refusal-reason.constant';
 import { editedByTimestamp } from './edited-by-timestamp';
+import { journalRows } from './journal-rows';
 import { quoteIdent } from './quote-ident';
 import { RefusalError } from './refusal.error';
+import { skippedByTimestamp } from './skipped-by-timestamp';
 import type { JournalLocation } from './types/journal-location.type';
 import type { MigrationsFolder } from './types/migrations-folder.type';
 
@@ -30,24 +32,12 @@ export async function refuseSkippedInJournal(
   journal: JournalLocation,
 ): Promise<void> {
   const qualified = `${quoteIdent(journal.schema)}.${quoteIdent(journal.table)}`;
-  const exists = await client.query<{ journal: string | null }>('SELECT to_regclass($1) AS journal', [
-    qualified,
-  ]);
-  if (exists.rows[0]?.journal === null || exists.rows[0]?.journal === undefined) {
-    // No journal yet: drizzle applies everything in order.
-    return;
-  }
-  const applied = (
-    await client.query<{ hash: string; created_at: string }>(`SELECT hash, created_at FROM ${qualified}`)
-  ).rows;
+  const applied = await journalRows(client, journal);
   if (applied.length === 0) {
+    // Nothing is applied yet: drizzle applies everything in order.
     return;
   }
   const last = Math.max(...applied.map((row) => Number(row.created_at)));
-  const appliedHashes = new Set(applied.map((row) => row.hash));
-
-  const files = folder.migrations.map((migration) => ({ ...migration.file, tag: migration.tag }));
-  const behind = files.filter((file) => file.folderMillis <= last && !appliedHashes.has(file.hash));
 
   // The timestamp of an applied entry is "taken" by another folder file whose hash is applied:
   // this file is not an edit of an applied migration but another migration with the same timestamp,
@@ -59,7 +49,7 @@ export async function refuseSkippedInJournal(
         'drizzle will not repeat them, the database matches the previous text (plan lists them as edited)',
     );
   }
-  const skipped = behind.filter((file) => !editedTags.has(file.tag));
+  const skipped = skippedByTimestamp(folder, applied).map(({ file, tag }) => ({ ...file, tag }));
   if (skipped.length > 0) {
     throw new RefusalError(
       REFUSAL_REASON.skipped,
@@ -67,7 +57,8 @@ export async function refuseSkippedInJournal(
         `applied one (${last}, ${new Date(last).toISOString()}), and the journal ${qualified} does not have them: drizzle-orm 0.45 would skip ` +
         'them silently on every deploy, and the first deploy after an upgrade to drizzle-orm 1.x would apply them out of order. ' +
         'Usually this is a migration from a branch merged after a newer one. Give it a timestamp newer than ' +
-        'the last applied one (the when field in meta/_journal.json and the order of entries) so that it gets applied.',
+        'the last applied one (the when field in meta/_journal.json and the order of entries) so that it gets applied. ' +
+        'A database that already has it (a developer machine, staging) will run it again under the new timestamp.',
     );
   }
 }

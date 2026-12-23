@@ -1,9 +1,26 @@
 /**
- * A statement without the `--` comment lines and empty lines before it (the migration file header among them),
- * for display. The statement itself is untouched, comments inside it included. Only comments: empty.
+ * A statement without the comments (`--` lines, nested block comments) and spaces before it (the migration file header
+ * among them). The statement itself is untouched, comments inside it included. Only comments: empty.
  */
 export function withoutLeadingComments(text: string): string {
-  const lines = text.split(/\r?\n/);
-  const first = lines.findIndex((line) => line.trim() !== '' && !line.trim().startsWith('--'));
-  return first === -1 ? '' : lines.slice(first).join('\n');
+  let at = 0;
+  while (at < text.length) {
+    if (/\s/.test(text[at] as string)) {
+      at += 1;
+    } else if (text.startsWith('--', at)) {
+      const end = text.indexOf('\n', at);
+      at = end === -1 ? text.length : end + 1;
+    } else if (text.startsWith('/*', at)) {
+      let depth = 1;
+      at += 2;
+      while (at < text.length && depth > 0) {
+        const step = text.startsWith('/*', at) ? 1 : text.startsWith('*/', at) ? -1 : 0;
+        depth += step;
+        at += step === 0 ? 1 : 2;
+      }
+    } else {
+      return text.slice(at);
+    }
+  }
+  return '';
 }

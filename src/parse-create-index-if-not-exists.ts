@@ -1,3 +1,4 @@
+import { storedIdentifier } from './stored-identifier';
 import type { CreateIndexStatement } from './types/create-index-statement.type';
 import { withoutLeadingComments } from './without-leading-comments';
 
@@ -19,10 +20,7 @@ export function parseCreateIndexIfNotExists(statement: string): CreateIndexState
   }
   const [, unique, name = '', table = '', rest = ''] = match;
   return {
-    // Postgres folds an unquoted identifier to lower case (ASCII letters only) and keeps a quoted one.
-    name: name.startsWith('"')
-      ? name.slice(1, -1).replaceAll('""', '"')
-      : name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()),
+    name: storedIdentifier(name),
     table,
     unique: unique !== undefined,
     rest: rest.replace(/[\s;]+$/, '').trim(),

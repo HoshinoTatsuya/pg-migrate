@@ -56,14 +56,11 @@ describe('cli-kit', () => {
     expect((thrown as Error).message).not.toMatch(/:p@|badport|5544/);
   });
 
-  it('the display has host, port, database, user and the source, never the password', () => {
-    const { display, config } = connectionFromEnv(
-      { DATABASE_URL: URL_ },
-      { urlEnv: undefined, pgEnv: false },
-      'tool',
-    );
-    expect(display).toEqual({ host: 'db', port: 5432, database: 'app', user: 'app', source: 'DATABASE_URL' });
-    expect(config).toEqual({ connectionString: URL_, application_name: 'tool' });
+  it('the driver config and the source; --url-env and --pg-env are checked before anything is contacted', () => {
+    expect(connectionFromEnv({ DATABASE_URL: URL_ }, { urlEnv: undefined, pgEnv: false }, 'tool')).toEqual({
+      config: { connectionString: URL_, application_name: 'tool' },
+      source: 'DATABASE_URL',
+    });
     expect(() => connectionFromEnv({}, { urlEnv: 'postgres://x', pgEnv: false }, 'tool')).toThrow('the NAME');
     expect(() => connectionFromEnv({ PGDATABASE: 'x' }, { urlEnv: undefined, pgEnv: true }, 'tool')).toThrow(
       'PGHOST',
@@ -72,8 +69,17 @@ describe('cli-kit', () => {
 
   it.each([
     ['28P01', 'auth', false],
+    ['42501', 'auth', false],
     ['3D000', 'database-missing', false],
     ['DEPTH_ZERO_SELF_SIGNED_CERT', 'tls', false],
+    ['CERT_NOT_YET_VALID', 'tls', false],
+    ['HOSTNAME_MISMATCH', 'tls', false],
+    ['ERR_SSL_WRONG_VERSION_NUMBER', 'tls', false],
+    ['ENOENT', 'tls', false],
+    ['ERR_SOCKET_BAD_PORT', 'other', false],
+    ['42704', 'other', false],
+    ['22023', 'other', false],
+    ['55P02', 'other', false],
     ['ENOTFOUND', 'dns', true],
     ['ECONNREFUSED', 'refused', true],
     ['ETIMEDOUT', 'timeout', true],
@@ -83,6 +89,30 @@ describe('cli-kit', () => {
   ])('a connect error with code %s (as the cause): %s, retryable %p', (code, reason, retryable) => {
     const wrapped = new Error('Database unreachable', { cause: Object.assign(new Error('x'), { code }) });
     expect(classifyConnectError(wrapped)).toEqual(expect.objectContaining({ reason, retryable }));
+  });
+
+  it('no password given (a driver error without a code): auth, not retried; a socket not created yet is retried', () => {
+    for (const message of [
+      'SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a string',
+      'SASL: SCRAM-SERVER-FIRST-MESSAGE: client password must be a non-empty string',
+    ]) {
+      expect(classifyConnectError(new Error(message))).toMatchObject({ reason: 'auth', retryable: false });
+    }
+    const socket = Object.assign(new Error('connect ENOENT /tmp/.s.PGSQL.5432'), {
+      code: 'ENOENT',
+      syscall: 'connect',
+    });
+    expect(classifyConnectError(socket)).toMatchObject({ reason: 'other', retryable: true });
+  });
+
+  it('a URL without a host: accepted with ?host= (a socket directory), refused without it; the port of the query wins', () => {
+    const read = (url: string) =>
+      connectionFromEnv({ DATABASE_URL: url }, { urlEnv: undefined, pgEnv: false }, 'tool');
+    const socket = 'postgres://app@/db?host=/cloudsql/p:r:i';
+    expect(read(socket).config.connectionString).toBe(socket);
+    expect(() => read('postgres://app@/db')).toThrow('no host after the "@"');
+    expect(() => read('postgres://app@h:5432/db?port=70000')).toThrow('invalid port');
+    expect(() => read('postgres://app@h/db?port=6432')).not.toThrow();
   });
 
   it('errorText: fields only, causes walked, a stack only with debug', () => {

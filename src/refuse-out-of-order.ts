@@ -86,7 +86,8 @@ export async function refuseOutOfOrder(
         `migrations ${names} are older than the last applied one (${last.tag}), and the table ${table} does not record ` +
           'them as applied: drizzle-orm 1.x would apply them now, out of order, without a warning. Usually this is a migration from ' +
           'a branch merged after a newer one. If it does not depend on the newer migrations and they do not depend on it, ' +
-          `run with allowOutOfOrder: true; otherwise give it a timestamp after ${last.tag} (rename its folder)` +
+          `run with allowOutOfOrder: true; otherwise give it a timestamp after ${last.tag} (rename its folder; a database that ` +
+          'already has it, such as a developer machine or staging, will run it again under the new name)' +
           (halfway.length === 0
             ? ''
             : `. Do not rename ${halfway.join(', ')}: it is partially applied, its row is found by the folder name, and under ` +

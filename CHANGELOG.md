@@ -5,6 +5,29 @@ All notable changes to `@hoshinotatsuya/pg-migrate` are documented here. The for
 [Semantic Versioning](https://semver.org/) with the pre-1.0 convention: a **minor** bump may break the API,
 a **patch** bump never does. Every breaking release has a "Migration" subsection.
 
+## [0.13.2] - 2026-12-23
+
+### Fixed
+
+- **The INVALID-index refusal advised `REINDEX` where it locks every later deploy out.** When the index was left by a
+  migration that is not recorded as applied and creates it without `IF NOT EXISTS` (what drizzle-kit writes), `REINDEX`
+  makes the index valid, and the migration then fails with "already exists" (42P07) on every run. The refusal now names
+  the migration and prints `DROP INDEX`, after which the migration builds the index again, along with the indexes the same
+  file built before the failure. `REINDEX` stays the advice for a file with `IF NOT EXISTS`, for a file whose earlier
+  statement needs the index (`DROP INDEX`, `ALTER INDEX … RENAME`), and for an applied migration.
+- **CLI: a reader that closed the pipe (`pg-migrate migrate … 2>&1 | head -1`) crashed the run in the middle** with exit 1
+  ("write EPIPE"). The run now goes on and the exit code is its own.
+- CLI: a password that is not given at all, a user without the `CONNECT` privilege (42501), more TLS errors, an unreadable
+  certificate file and a setting the server rejects at connect (`options=-c …`) are named in a hint and end the run at once.
+  They were retried until `--connect-timeout-ms`, or reported without a cause.
+- CLI: the report and the "connected to" line name the host, port, database and user the driver connected with. With
+  `?host=` or `?port=` in the URL they named the host of the URL instead.
+- CLI: a URL whose host is only in the query (`postgres://app@/db?host=/cloudsql/…`) is accepted, as node-postgres does.
+- The refusals of a skipped and of an out-of-order migration say that a new timestamp or folder name makes a database that
+  already has the migration run it again.
+- README: snapshot version 10 is written by drizzle-kit 1.0.0-rc.6 only; `lockTimeoutMs` should stay above
+  `deadlock_timeout`, or an autovacuum that holds the table is never cancelled.
+
 ## [0.13.1] - 2026-12-22
 
 Documentation only; the code is the same as in 0.13.0.
